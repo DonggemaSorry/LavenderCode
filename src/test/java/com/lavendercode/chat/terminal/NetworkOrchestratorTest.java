@@ -5,17 +5,26 @@ import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.config.ProviderConfig;
 import com.lavendercode.core.memory.MemoryService;
+import com.lavendercode.core.permission.HitlChoice;
+import com.lavendercode.core.permission.ToolMetadata;
 import com.lavendercode.core.prompt.PromptContext;
 import com.lavendercode.core.provider.*;
+import com.lavendercode.core.tool.ToolCall;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -97,6 +106,48 @@ class NetworkOrchestratorTest {
         assertThat(event).isInstanceOf(RenderEvent.ClearChat.class);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"clear", "resume"})
+    void changingConversationDiscardsInteractiveApprovals(String action) throws Exception {
+        var pipeline = orchestrator.subAgentServices().parentPipeline();
+        var ctx = ToolMetadata.from(
+            new ToolCall("1", "execute_command", Map.of("command", "git status")), projectRoot);
+        var cancel = new AtomicBoolean();
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            var first = CompletableFuture.supplyAsync(() -> pipeline.evaluate(ctx, cancel));
+            var firstPrompt = (RenderEvent.PermissionPrompt) pollUntil(RenderEvent.PermissionPrompt.class);
+            assertThat(firstPrompt).isNotNull();
+            inputQueue.put(new InputEvent.HitlChoice(firstPrompt.future(), HitlChoice.ALLOW_SESSION));
+            assertThat(first.get(2, TimeUnit.SECONDS).allowed()).isTrue();
+            var repeat = CompletableFuture.supplyAsync(() -> pipeline.evaluate(ctx, cancel));
+            assertThat(repeat.get(2, TimeUnit.SECONDS).allowed()).isTrue();
+
+            if ("clear".equals(action)) {
+                inputQueue.put(new InputEvent.ExecuteCommand("/clear"));
+                assertThat(pollUntil(RenderEvent.ClearChat.class)).isNotNull();
+            } else {
+                var transcript = projectRoot.resolve(".lavendercode/sessions/prior/conversation.jsonl");
+                Files.createDirectories(transcript.getParent());
+                Files.writeString(transcript, "");
+                inputQueue.put(new InputEvent.ResumeSession("prior"));
+                assertThat(pollUntil(RenderEvent.FinalizeMessage.class)).isNotNull();
+            }
+
+            var afterSwitch = CompletableFuture.supplyAsync(() -> pipeline.evaluate(ctx, cancel));
+            var nextPrompt = (RenderEvent.PermissionPrompt) pollUntil(RenderEvent.PermissionPrompt.class);
+            assertThat(nextPrompt).isNotNull();
+            inputQueue.put(new InputEvent.HitlChoice(firstPrompt.future(), HitlChoice.ALLOW_SESSION));
+            inputQueue.put(new InputEvent.HitlChoice(nextPrompt.future(), HitlChoice.DENY));
+            assertThat(afterSwitch.get(2, TimeUnit.SECONDS).denied()).isTrue();
+            assertThat(projectRoot.resolve(".lavendercode/permissions.local.yaml")).doesNotExist();
+        } finally {
+            cancel.set(true);
+            inputQueue.put(new InputEvent.Shutdown());
+            thread.join(2_000);
+        }
+    }
+
     @Test
     void exitCommandShouldPutShutdown() throws Exception {
         new Thread(orchestrator::run).start();
@@ -172,19 +223,59 @@ class NetworkOrchestratorTest {
         thread.join(2_000);
     }
 
-    private static StreamEventIterator completingIterator() {
-        return new StreamEventIterator() {
-            private boolean emitted;
+    @Test
+    void fifthTurnMemoryParseFailureShowsOneNoticeAfterTheChatAndLogsDetails() throws Exception {
+        when(provider.streamChat(any(), any(), any(), any())).thenReturn(
+            completingIterator("谢谢。"),
+            completingIterator("[{\"type\":\"preference\"}]"));
+        NetworkOrchestrator withMemory = new NetworkOrchestrator(
+            deltaBuffer, renderQueue, inputQueue,
+            sessionManager, provider, "test-provider", "gpt-4", config,
+            scheduler, projectRoot,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE,
+            "",
+            new MemoryService(projectRoot, projectRoot)
+        );
+        withMemory.turnCount = 4;
+        Thread thread = new Thread(withMemory::run);
+        thread.start();
+        try {
+            inputQueue.put(new InputEvent.SendMessage("嗯，好样的"));
 
+            assertThat(pollUntil(RenderEvent.FinalizeMessage.class)).isNotNull();
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class))
+                .isInstanceOfSatisfying(RenderEvent.AddSystemMessage.class, event ->
+                    assertThat(event.text())
+                        .contains("记忆未更新", ".lavendercode/logs/memory.log")
+                        .doesNotContain("InvalidFormatException", "\n", "\r"));
+            assertThat(Files.readString(projectRoot.resolve(".lavendercode/logs/memory.log")))
+                .contains("InvalidFormatException", "MemoryService.parseActions");
+            assertThat(sessionManager.getHistory()).anySatisfy(message -> {
+                assertThat(message.role()).isEqualTo(Role.ASSISTANT);
+                assertThat(message.content()).isEqualTo("谢谢。");
+            });
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
+        }
+    }
+
+    private static StreamEventIterator completingIterator(String... chunks) {
+        var events = new ArrayList<StreamEvent>();
+        for (String chunk : chunks) {
+            events.add(new StreamEvent.ContentDelta(chunk));
+        }
+        events.add(new StreamEvent.StreamComplete());
+        var iterator = events.iterator();
+        return new StreamEventIterator() {
             @Override
             public boolean hasNext() {
-                return !emitted;
+                return iterator.hasNext();
             }
 
             @Override
             public StreamEvent next() {
-                emitted = true;
-                return new StreamEvent.StreamComplete();
+                return iterator.next();
             }
 
             @Override
@@ -207,7 +298,8 @@ class NetworkOrchestratorTest {
         public void maybeUpdateAsync(LlmProvider provider, LlmConfig config,
                                      List<Message> recentMessages,
                                      int turnCount,
-                                     String lastUserMessage) {
+                                     String lastUserMessage,
+                                     Consumer<MemoryService.UpdateFailure> onFailure) {
             this.history = recentMessages;
             this.turnCount = turnCount;
             this.lastUserMessage = lastUserMessage;

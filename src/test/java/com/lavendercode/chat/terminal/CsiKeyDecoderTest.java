@@ -11,14 +11,18 @@ class CsiKeyDecoderTest {
     void shouldDecodeArrowKeys() {
         assertThat(CsiKeyDecoder.decodeCsi("", 'A')).isEqualTo(KEY_SCROLL_UP);
         assertThat(CsiKeyDecoder.decodeCsi("", 'B')).isEqualTo(KEY_SCROLL_DOWN);
+        assertThat(CsiKeyDecoder.decodeCsi("", 'C')).isEqualTo(KEY_RIGHT);
+        assertThat(CsiKeyDecoder.decodeCsi("", 'D')).isEqualTo(KEY_LEFT);
     }
 
     @Test
     void shouldDecodeHomeAndEnd() {
-        assertThat(CsiKeyDecoder.decodeCsi("", 'H')).isEqualTo(KEY_SCROLL_TOP);
-        assertThat(CsiKeyDecoder.decodeCsi("", 'F')).isEqualTo(KEY_SCROLL_BOTTOM);
-        assertThat(CsiKeyDecoder.decodeCsi("1", '~')).isEqualTo(KEY_SCROLL_TOP);
-        assertThat(CsiKeyDecoder.decodeCsi("4", '~')).isEqualTo(KEY_SCROLL_BOTTOM);
+        assertThat(CsiKeyDecoder.decodeCsi("", 'H')).isEqualTo(KEY_HOME);
+        assertThat(CsiKeyDecoder.decodeCsi("", 'F')).isEqualTo(KEY_END);
+        assertThat(CsiKeyDecoder.decodeCsi("1", '~')).isEqualTo(KEY_HOME);
+        assertThat(CsiKeyDecoder.decodeCsi("4", '~')).isEqualTo(KEY_END);
+        assertThat(CsiKeyDecoder.decodeCsi("7", '~')).isEqualTo(KEY_HOME);
+        assertThat(CsiKeyDecoder.decodeCsi("8", '~')).isEqualTo(KEY_END);
     }
 
     @Test
@@ -30,7 +34,9 @@ class CsiKeyDecoderTest {
     @Test
     void shouldDecodeSs3Arrows() {
         assertThat(CsiKeyDecoder.decodeSs3('A')).isEqualTo(KEY_SCROLL_UP);
-        assertThat(CsiKeyDecoder.decodeSs3('F')).isEqualTo(KEY_SCROLL_BOTTOM);
+        assertThat(CsiKeyDecoder.decodeSs3('F')).isEqualTo(KEY_END);
+        assertThat(CsiKeyDecoder.decodeSs3('C')).isEqualTo(KEY_RIGHT);
+        assertThat(CsiKeyDecoder.decodeSs3('D')).isEqualTo(KEY_LEFT);
     }
 
     @Test
@@ -48,7 +54,7 @@ class CsiKeyDecoderTest {
     void shouldMapKeysToScrollCommands() {
         assertThat(CsiKeyDecoder.toScrollCommand(KEY_SCROLL_UP)).isEqualTo("up");
         assertThat(CsiKeyDecoder.toScrollCommand(KEY_PAGE_DOWN)).isEqualTo("page-down");
-        assertThat(CsiKeyDecoder.toScrollCommand(KEY_SCROLL_BOTTOM)).isEqualTo("bottom");
+        assertThat(CsiKeyDecoder.toScrollCommand(KEY_END)).isNull();
         assertThat(CsiKeyDecoder.toScrollCommand(KEY_WHEEL_UP)).isEqualTo("up");
         assertThat(CsiKeyDecoder.toScrollCommand('a')).isNull();
     }

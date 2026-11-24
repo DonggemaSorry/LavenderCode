@@ -45,9 +45,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public class NetworkOrchestrator {
@@ -193,11 +191,8 @@ public class NetworkOrchestrator {
             Path.of(System.getProperty("user.home")).resolve(".lavendercode"));
         this.modeManager = new PermissionModeManager(permConfig.defaultMode());
         this.hitlCoordinator = new HitlCoordinator(renderQueue);
-        AtomicReference<RuleEngineLayer> ruleRef = new AtomicReference<>();
-        Consumer<List<PermissionRule>> reloadLocal = rules ->
-            ruleRef.set(RuleEngineLayer.fromTiers(rules, permConfig.projectRules(), permConfig.userRules()));
         this.permissionPipeline = PermissionPipeline.create(
-            permConfig, modeManager::getMode, hitlCoordinator, projectRoot, reloadLocal);
+            permConfig, modeManager::getMode, hitlCoordinator);
         this.batchExecutor = new BatchingToolExecutor(
             options.fileOperationTimeoutSeconds(),
             options.commandTimeoutSeconds(),
@@ -258,11 +253,8 @@ public class NetworkOrchestrator {
             Path.of(System.getProperty("user.home")).resolve(".lavendercode"));
         this.modeManager = new PermissionModeManager(permConfig.defaultMode());
         this.hitlCoordinator = new HitlCoordinator(renderQueue);
-        AtomicReference<RuleEngineLayer> ruleRef = new AtomicReference<>();
-        Consumer<List<PermissionRule>> reloadLocal = rules ->
-            ruleRef.set(RuleEngineLayer.fromTiers(rules, permConfig.projectRules(), permConfig.userRules()));
         this.permissionPipeline = PermissionPipeline.create(
-            permConfig, modeManager::getMode, hitlCoordinator, projectRoot, reloadLocal);
+            permConfig, modeManager::getMode, hitlCoordinator);
         this.batchExecutor = new BatchingToolExecutor(
             options.fileOperationTimeoutSeconds(),
             options.commandTimeoutSeconds(),
@@ -452,9 +444,9 @@ public class NetworkOrchestrator {
                     case InputEvent.CyclePermissionMode __ -> {
                         modeManager.cycleMode();
                         int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                        safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "", tokens));
+                        safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, null, tokens));
                     }
-                    case InputEvent.HitlChoice hc -> hitlCoordinator.complete(hc.choice());
+                    case InputEvent.HitlChoice hc -> hitlCoordinator.complete(hc.prompt(), hc.choice());
                     case InputEvent.CancelAgent __ -> handleCancelOrAdopt();
                     case InputEvent.ScrollEvent __ -> {
                         // Scroll events removed in native-scroll mode
@@ -467,6 +459,8 @@ public class NetworkOrchestrator {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            permissionPipeline.revokeSessionApprovals();
         }
     }
 
@@ -547,19 +541,15 @@ public class NetworkOrchestrator {
             } catch (Exception e) {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.getMessage()));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.getMessage()));
             } finally {
                 stopTimer();
                 currentLoop = null;
                 loopThread = null;
                 sessionLock.unlock();
-                if (!timerScheduler.isShutdown()) {
-                    int finalTokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                    timerScheduler.schedule(() -> safePut(
-                        new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "", finalTokens)),
-                        1, TimeUnit.SECONDS);
-                }
             }
         }, "lavender-react-loop");
         loopThread.start();
@@ -569,7 +559,7 @@ public class NetworkOrchestrator {
         switch (event) {
             case AgentEvent.RoundStart rs ->
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName,
-                    "Round " + rs.round() + " …",
+                    "第 " + rs.round() + " 轮 · 等待模型",
                     tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
             case AgentEvent.Content c ->
                 deltaBuffer.append(new DeltaBuffer.BufferedEvent(
@@ -594,30 +584,48 @@ public class NetworkOrchestrator {
             case AgentEvent.RoundEnd re -> { /* no-op */ }
             case AgentEvent.Complete c -> {
                 deltaBuffer.forceFlush();
-                stopTimer();
+                long seconds = stopTimer();
                 turnCount++;
-                if (memoryService != null) {
-                    memoryService.maybeUpdateAsync(provider, config, sessionManager.getHistory(), turnCount, lastUserMessage);
-                }
-                long seconds = currentTimer != null ? currentTimer.elapsedSeconds() : 0;
                 int finalTokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
                 safePut(new RenderEvent.StatusUpdate(
-                    modeManager.displayLabel(), modelName, "Done (" + seconds + "s)", finalTokens));
+                    modeManager.displayLabel(), modelName, "已完成 (" + seconds + "s)", finalTokens));
                 safePut(new RenderEvent.FinalizeMessage());
+                if (memoryService != null) {
+                    memoryService.maybeUpdateAsync(provider, config, sessionManager.getHistory(), turnCount,
+                        lastUserMessage, this::showMemoryUpdateFailure);
+                }
             }
             case AgentEvent.Stopped s -> {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "已停止",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
             }
             case AgentEvent.Error e -> {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.message()));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.message()));
             }
         }
+    }
+
+    private void showMemoryUpdateFailure(MemoryService.UpdateFailure failure) {
+        String notice = failure.invalidResponse() ? "记忆未更新，模型返回的格式无效。" : "记忆更新失败。";
+        Path logPath = failure.logPath();
+        if (logPath == null) {
+            notice += "日志文件无法写入。";
+        } else {
+            Path root = projectRoot.toAbsolutePath().normalize();
+            Path file = logPath.toAbsolutePath().normalize();
+            Path location = file.startsWith(root) ? root.relativize(file) : file;
+            notice += "详情见 " + location.toString().replace('\\', '/');
+        }
+        safePut(new RenderEvent.AddSystemMessage(notice));
     }
 
     private String currentMemoryIndex() {
@@ -645,19 +653,31 @@ public class NetworkOrchestrator {
             List<Message> messagesForHistory = withoutTrailingReminder(result.messages(), reminder);
 
             if (sessionManager instanceof PersistingSessionManager persisting && handle != null) {
+                var nextWriter = SessionTranscriptWriter.open(jsonl);
+                try {
+                    handle.rebind(sessionId);
+                    persisting.swapWriter(nextWriter);
+                } catch (IOException e) {
+                    try {
+                        nextWriter.close();
+                    } catch (IOException closeError) {
+                        e.addSuppressed(closeError);
+                    }
+                    throw e;
+                }
                 persisting.suspendPersistence();
                 try {
                     persisting.replaceHistory(messagesForHistory);
+                    resetSessionApprovals();
                 } finally {
                     persisting.resumePersistence();
                 }
-                handle.rebind(sessionId);
-                persisting.swapWriter(SessionTranscriptWriter.open(handle.paths().conversationJsonl()));
                 if (reminder != null) {
                     persisting.addUserMessage(reminder);
                 }
             } else {
                 sessionManager.replaceHistory(result.messages());
+                resetSessionApprovals();
             }
 
             if (hookEngine != null) {
@@ -761,7 +781,12 @@ public class NetworkOrchestrator {
         }
     }
 
+    void resetSessionApprovals() {
+        permissionPipeline.resetSessionApprovals();
+    }
+
     void handleShutdown() {
+        permissionPipeline.revokeSessionApprovals();
         if (leadMailWatcher != null) {
             leadMailWatcher.close();
             leadMailWatcher = null;
@@ -787,7 +812,7 @@ public class NetworkOrchestrator {
         renderQueue.drainTo(new java.util.ArrayList<>());
     }
 
-    private void startTimer() {
+    private synchronized void startTimer() {
         if (timerScheduler.isShutdown()) {
             return;
         }
@@ -795,26 +820,29 @@ public class NetworkOrchestrator {
         timer.start();
         this.currentTimer = timer;
         try {
-            this.timerTask = timerScheduler.scheduleAtFixedRate(() -> {
-                int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                safePut(new RenderEvent.StatusUpdate(
-                    modeManager.displayLabel(), modelName,
-                    "Imagining\u2026 (" + timer.elapsedSeconds() + "s)", tokens));
-            }, 1, 1, TimeUnit.SECONDS);
+            this.timerTask = timerScheduler.scheduleAtFixedRate(() -> publishTimerTick(timer), 1, 1, TimeUnit.SECONDS);
         } catch (RejectedExecutionException ignored) {
             // Scheduler may already be shut down during test teardown
         }
     }
 
-    private void stopTimer() {
+    private synchronized void publishTimerTick(ResponseTimer timer) {
+        if (currentTimer != timer) return;
+        int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
+        safePut(new RenderEvent.StatusUpdate(
+            modeManager.displayLabel(), modelName, "处理中 (" + timer.elapsedSeconds() + "s)", tokens));
+    }
+
+    private synchronized long stopTimer() {
         if (timerTask != null) {
             timerTask.cancel(false);
             timerTask = null;
         }
-        if (currentTimer != null) {
-            currentTimer.stop();
-            currentTimer = null;
-        }
+        ResponseTimer timer = currentTimer;
+        currentTimer = null;
+        if (timer == null) return 0;
+        timer.stop();
+        return timer.elapsedSeconds();
     }
 
     void safePut(RenderEvent event) {

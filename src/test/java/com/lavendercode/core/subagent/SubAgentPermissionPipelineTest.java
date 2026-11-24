@@ -21,9 +21,8 @@ class SubAgentPermissionPipelineTest {
             hitlCalled.set(true);
             return HitlChoice.DENY;
         };
-        var pipeline = SubAgentPermissionPipeline.create(
-            RuleEngineLayer.ofRules(List.of()), PermissionMode.DONT_ASK,
-            gate, root, "explore", r -> {});
+        var pipeline = PermissionPipeline.create(PermissionConfig.empty(), () -> PermissionMode.DEFAULT, gate)
+            .forSubAgent(PermissionMode.DONT_ASK, new SubAgentHitlGate(gate, "explore"));
         var ctx = ToolMetadata.from(
             new ToolCall("1", "execute_command", Map.of("command", "ls")), root);
         PermissionOutcome out = pipeline.evaluate(ctx, new AtomicBoolean(false));
@@ -40,9 +39,8 @@ class SubAgentPermissionPipelineTest {
             capturedDetail[0] = req.detail();
             return HitlChoice.DENY;
         };
-        var pipeline = SubAgentPermissionPipeline.create(
-            RuleEngineLayer.ofRules(List.of()), PermissionMode.DEFAULT,
-            gate, root, "explore", r -> {});
+        var pipeline = PermissionPipeline.create(PermissionConfig.empty(), () -> PermissionMode.DEFAULT, gate)
+            .forSubAgent(PermissionMode.DEFAULT, new SubAgentHitlGate(gate, "explore"));
         var ctx = ToolMetadata.from(
             new ToolCall("1", "write_file", Map.of("path", "a.txt", "content", "x")), root);
         PermissionOutcome out = pipeline.evaluate(ctx, new AtomicBoolean(false));
@@ -60,13 +58,53 @@ class SubAgentPermissionPipelineTest {
         };
         var parentRules = List.of(
             PermissionRule.parse("Write(src/Foo.java)", PermissionRule.Effect.ALLOW));
-        var pipeline = SubAgentPermissionPipeline.create(
-            RuleEngineLayer.ofRules(parentRules), PermissionMode.DEFAULT,
-            gate, root, "explore", r -> {});
+        var pipeline = PermissionPipeline.create(
+                new PermissionConfig(parentRules, PermissionMode.DEFAULT), () -> PermissionMode.DEFAULT, gate)
+            .forSubAgent(PermissionMode.DEFAULT, new SubAgentHitlGate(gate, "explore"));
         var ctx = ToolMetadata.from(
             new ToolCall("1", "write_file", Map.of("path", "src/Foo.java", "content", "x")), root);
         PermissionOutcome out = pipeline.evaluate(ctx, new AtomicBoolean(false));
         assertThat(out.allowed()).isTrue();
         assertThat(hitlCalled).isFalse();
+    }
+
+    @Test
+    void explicitParentDenialAppliesInDontAskMode() {
+        var rules = List.of(PermissionRule.parse("Bash(=git status)", PermissionRule.Effect.DENY));
+        HitlGate gate = (req, flag) -> HitlChoice.ALLOW_SESSION;
+        var pipeline = PermissionPipeline.create(
+                new PermissionConfig(rules, PermissionMode.DEFAULT), () -> PermissionMode.DEFAULT, gate)
+            .forSubAgent(PermissionMode.DONT_ASK, new SubAgentHitlGate(gate, "explore"));
+        var ctx = ToolMetadata.from(
+            new ToolCall("1", "execute_command", Map.of("command", "git status")), root);
+
+        assertThat(pipeline.evaluate(ctx, new AtomicBoolean()).deny().source()).isEqualTo("RULE");
+    }
+
+    @Test
+    void approvalIsBoundToTheAgentAndItsConversation() {
+        var prompts = new java.util.concurrent.atomic.AtomicInteger();
+        HitlGate approve = (req, flag) -> {
+            prompts.incrementAndGet();
+            return HitlChoice.ALLOW_SESSION;
+        };
+        HitlGate deny = (req, flag) -> HitlChoice.DENY;
+        var parent = PermissionPipeline.create(PermissionConfig.empty(), () -> PermissionMode.DEFAULT, deny);
+        var worker = parent.forSubAgent(PermissionMode.DEFAULT, new SubAgentHitlGate(approve, "worker"));
+        var ctx = ToolMetadata.from(
+            new ToolCall("1", "execute_command", Map.of("command", "git status")), root);
+        var cancel = new AtomicBoolean();
+
+        assertThat(worker.evaluate(ctx, cancel).allowed()).isTrue();
+        assertThat(worker.evaluate(ctx, cancel).allowed()).isTrue();
+        assertThat(prompts.get()).isEqualTo(1);
+        assertThat(parent.forSubAgent(PermissionMode.DEFAULT, new SubAgentHitlGate(deny, "worker"))
+            .evaluate(ctx, cancel).denied()).isTrue();
+        assertThat(parent.evaluate(ctx, cancel).denied()).isTrue();
+
+        parent.resetSessionApprovals();
+
+        assertThat(worker.evaluate(ctx, cancel).denied()).isTrue();
+        assertThat(parent.forSubAgent(PermissionMode.DEFAULT, deny).evaluate(ctx, cancel).denied()).isTrue();
     }
 }

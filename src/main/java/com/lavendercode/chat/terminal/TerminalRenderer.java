@@ -4,13 +4,14 @@ import com.lavendercode.core.permission.HitlRequest;
 import com.lavendercode.core.provider.Role;
 import org.jline.terminal.Terminal;
 import org.jline.utils.AttributedString;
-import org.jline.utils.AttributedStyle;
+import org.jline.utils.AttributedStringBuilder;
 import org.jline.utils.InfoCmp;
 import org.jline.utils.Signals;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 
@@ -26,21 +27,22 @@ public class TerminalRenderer {
     private final List<MessageBlock> blocks;
     private MessageBlock currentAIBlock;
     private MessageBlock pendingFinalize;
+    private final TerminalFrame frame;
     private final StreamPrinter streamPrinter;
-    private Theme theme;
+    private final Theme theme;
     private String modeLabel = "";
     private String modelName = "";
     private String statusText = null;
     private int tokenCount = 0;
     private String currentToolName = "";
-    private HitlRequest activePermissionPrompt;
+    private RenderEvent.PermissionPrompt activePermissionPrompt;
     private int permissionPromptSelection;
 
     // Input state
     private String currentDraft = "";
     private int currentCursorIndex = 0;
-    private int prevInputRows = 0;
-    private int prevMenuRows = 0;
+    private int prevChromeRows;
+    private int chromeRowsBelowCursor;
     /** True when the prompt was printed on its own line below a partial streaming line. */
     private boolean promptDetached;
 
@@ -49,7 +51,6 @@ public class TerminalRenderer {
     private long paintFrameCount;
     private boolean contentDirty;
     private boolean inputDirty;
-    private boolean permissionDirty;
 
     // Completion
     private List<RenderEvent.CompletionEntry> completionEntries = List.of();
@@ -75,9 +76,9 @@ public class TerminalRenderer {
         this.renderQueue = renderQueue;
         this.blocks = new ArrayList<>();
         this.theme = theme;
-        this.modeLabel = providerName != null ? providerName : "";
         this.modelName = modelName != null ? modelName : "";
-        this.streamPrinter = new StreamPrinter(terminal);
+        this.frame = new TerminalFrame(terminal);
+        this.streamPrinter = new StreamPrinter(terminal, frame, theme);
     }
 
     public void run() {
@@ -127,7 +128,7 @@ public class TerminalRenderer {
         switch (event) {
             case RenderEvent.AppendToMessage(var text) -> {
                 ensureAIBlock();
-                int aiWidth = Math.max(1, terminal.getWidth() - 3);
+                int aiWidth = Math.max(1, terminalWidth() - 3);
                 currentAIBlock.append(text, aiWidth);
                 contentDirty = true;
             }
@@ -136,7 +137,7 @@ public class TerminalRenderer {
                     // 闭合末尾未完成行，让它走同一条逐行着色路径。
                     // 原生滚动下历史行不可重绘，不再做整体 Markdown 重渲染。
                     String rawText = currentAIBlock.getRawText();
-                    int aiWidth = Math.max(1, terminal.getWidth() - 3);
+                    int aiWidth = Math.max(1, terminalWidth() - 3);
                     if (!rawText.isEmpty() && !rawText.endsWith("\n")) {
                         currentAIBlock.append("\n", aiWidth);
                     }
@@ -150,9 +151,10 @@ public class TerminalRenderer {
             }
             case RenderEvent.AddUserMessage(var text) -> {
                 eraseInputDisplay();
+                drawContent();
                 streamPrinter.printUserMessage(text);
                 MessageBlock block = new MessageBlock(Role.USER);
-                int w = Math.max(1, terminal.getWidth() - 6);
+                int w = Math.max(1, terminalWidth() - 6);
                 block.append(text, w);
                 block.markComplete();
                 blocks.add(block);
@@ -160,12 +162,14 @@ public class TerminalRenderer {
             }
             case RenderEvent.AddSystemMessage(var text) -> {
                 eraseInputDisplay();
+                drawContent();
                 streamPrinter.printSystemMessage(text);
                 MessageBlock block = new MessageBlock(Role.SYSTEM);
-                int w = Math.max(1, terminal.getWidth() - 3);
+                int w = Math.max(1, terminalWidth() - 3);
                 block.append(text, w);
                 block.markComplete();
                 blocks.add(block);
+                contentDirty = currentAIBlock != null;
                 inputDirty = true;
             }
             case RenderEvent.ClearChat() -> {
@@ -174,12 +178,11 @@ public class TerminalRenderer {
                 pendingFinalize = null;
                 streamPrinter.reset();
                 tokenCount = 0;
-                prevInputRows = 0;
-                prevMenuRows = 0;
+                prevChromeRows = 0;
+                chromeRowsBelowCursor = 0;
                 promptDetached = false;
-                terminal.puts(InfoCmp.Capability.clear_screen);
-                terminal.puts(InfoCmp.Capability.cursor_address, 0, 0);
-                terminal.flush();
+                frame.puts(InfoCmp.Capability.clear_screen);
+                frame.puts(InfoCmp.Capability.cursor_address, 0, 0);
                 inputDirty = true;
             }
             case RenderEvent.WindowResize(int c, int r) -> {
@@ -188,33 +191,34 @@ public class TerminalRenderer {
                 inputDirty = true;
             }
             case RenderEvent.StatusUpdate(var ml, var mn, var st, int tc) -> {
+                inputDirty |= !Objects.equals(modeLabel, ml) || !Objects.equals(modelName, mn)
+                    || st != null && !Objects.equals(statusText, st) || tokenCount != tc;
                 this.modeLabel = ml;
                 this.modelName = mn;
                 if (st != null) this.statusText = st;
                 this.tokenCount = tc;
-                inputDirty = true;
             }
-            case RenderEvent.PermissionPrompt(var req, var future) -> {
-                activePermissionPrompt = req;
-                permissionPromptSelection = req.selectedIndex();
-                permissionDirty = true;
+            case RenderEvent.PermissionPrompt prompt -> {
+                activePermissionPrompt = prompt;
+                permissionPromptSelection = prompt.request().selectedIndex();
+                inputDirty = true;
             }
             case RenderEvent.PermissionPromptDismiss() -> {
                 activePermissionPrompt = null;
                 permissionPromptSelection = 0;
-                permissionDirty = true;
+                inputDirty = true;
             }
             case RenderEvent.ToolCallRender(var tcid, var tname, var params, var status) -> {
                 currentToolName = tname;
                 ensureAIBlock();
                 String paramsSummary = formatToolParams(tname, params);
-                int tw = Math.max(1, terminal.getWidth() - 3);
+                int tw = Math.max(1, terminalWidth() - 3);
                 currentAIBlock.appendToolRow(tname, paramsSummary, status, null, true, tw);
                 contentDirty = true;
             }
             case RenderEvent.ToolResultRender(var tcid, var summary, boolean ok, int len) -> {
                 ensureAIBlock();
-                int tw = Math.max(1, terminal.getWidth() - 3);
+                int tw = Math.max(1, terminalWidth() - 3);
                 currentAIBlock.appendToolRow(currentToolName, null, "done", summary, ok, tw);
                 contentDirty = true;
             }
@@ -249,42 +253,15 @@ public class TerminalRenderer {
     void paintFrame() {
         paintFrameCount++;
         try {
-            // Erase previous input display before content changes
             if (contentDirty || inputDirty) {
                 eraseInputDisplay();
-            }
-
-            // Content: stream or finalize
-            if (contentDirty) {
-                if (pendingFinalize != null) {
-                    streamPrinter.finalizeMessage(pendingFinalize);
-                    pendingFinalize = null;
-                }
-                if (currentAIBlock != null) {
-                    streamPrinter.appendIncremental(currentAIBlock);
-                }
-                contentDirty = false;
-            }
-
-            // Redraw input
-            if (inputDirty) {
-                // Never print the prompt on the same row as a partial streaming
-                // line — detach onto a fresh line so both can be updated safely.
-                if (streamPrinter.hasPartialLine()) {
-                    terminal.writer().print("\n");
-                    promptDetached = true;
-                } else {
-                    promptDetached = false;
-                }
-                drawCompletionMenu();
-                drawInputPrompt();
+                drawContent();
+                drawInputChrome();
                 inputDirty = false;
             }
-
-            // Permission prompt overlay
-            if (permissionDirty && activePermissionPrompt != null) {
-                drawPermissionPrompt();
-                permissionDirty = false;
+            frame.flush();
+            if (activePermissionPrompt != null) {
+                activePermissionPrompt.markShown();
             }
         } finally {
             for (var latch : frameLatches) {
@@ -294,156 +271,165 @@ public class TerminalRenderer {
         }
     }
 
-    // ===== Input prompt (with integrated status) =====
+    private void drawContent() {
+        if (!contentDirty) return;
+        if (pendingFinalize != null) {
+            streamPrinter.finalizeMessage(pendingFinalize);
+            pendingFinalize = null;
+        }
+        if (currentAIBlock != null) {
+            streamPrinter.appendIncremental(currentAIBlock);
+        }
+        contentDirty = false;
+    }
 
-    private void drawInputPrompt() {
-        String prompt = buildPrompt();
-        String display = prompt + currentDraft;
+    private void drawInputChrome() {
+        promptDetached = streamPrinter.hasPartialLine();
+        if (promptDetached) {
+            frame.print("\r\n");
+        }
+        // Leave room above the input area for the printer's writable preview.
+        int height = terminal.getHeight() > 0 ? terminal.getHeight() : 24;
+        int chromeBudget = Math.max(2, height - height / 3 - 1);
+        int width = terminalWidth();
+        if (activePermissionPrompt != null) {
+            drawPermissionPrompt(width, chromeBudget);
+            return;
+        }
+        if (!frame.canRepaintRows()) {
+            frame.print(fitChrome(new AttributedString("> " + singleLine(currentDraft)), width));
+            prevChromeRows++;
+            return;
+        }
+        boolean boxed = terminal.getWidth() - 1 >= TerminalInputBox.MIN_COLUMNS
+            && chromeBudget >= TerminalInputBox.BORDER_ROWS + 2
+            && terminal.getStringCapability(InfoCmp.Capability.parm_down_cursor) != null
+            && terminal.getStringCapability(InfoCmp.Capability.column_address) != null;
+        int borderRows = boxed ? TerminalInputBox.BORDER_ROWS : 0;
+        drawCompletionMenu(width, chromeBudget - borderRows - 2);
+        String status = TerminalStatusLine.render(terminal, theme, width,
+            modelName, modeLabel, statusText, tokenCount);
+        if (!status.isEmpty()) {
+            writeChromeLine(status);
+        }
+        int draftBudget = Math.max(1,
+            Math.min(chromeBudget - prevChromeRows - borderRows, InputAreaLayout.maxEditRows(height)));
+        var draft = boxed
+            ? TerminalInputBox.layout(theme, width - 1, draftBudget, currentDraft, currentCursorIndex)
+            : TerminalInputBox.layoutPlain(theme, Math.max(1, width - 1), draftBudget, currentDraft, currentCursorIndex);
+        drawDraft(draft);
+    }
 
-        int termWidth = terminal.getWidth();
-        int displayLines = Math.max(1, computeDisplayLines(display, termWidth));
+    private void drawDraft(TerminalInputBox.Layout draft) {
+        var rows = draft.rows();
+        for (int i = 0; i < rows.size() - 1; i++) {
+            writeChromeLine(rows.get(i).toAnsi(terminal));
+        }
+        frame.print(rows.getLast().toAnsi(terminal));
+        prevChromeRows++;
 
-        // Print prompt + draft
-        terminal.writer().print(display);
-
-        // Show cursor
-        terminal.puts(InfoCmp.Capability.cursor_visible);
-        terminal.flush();
-        terminal.puts(InfoCmp.Capability.cursor_invisible);
-
-        prevInputRows = displayLines;
+        if (frame.canMoveToColumn() && (draft.rowsBelowCursor() == 0 || frame.canMoveDown())) {
+            chromeRowsBelowCursor = draft.rowsBelowCursor();
+            for (int i = 0; i < chromeRowsBelowCursor; i++) {
+                frame.puts(InfoCmp.Capability.cursor_up, 1);
+            }
+            frame.moveToColumn(draft.cursorColumn());
+        }
+        frame.puts(InfoCmp.Capability.cursor_visible);
     }
 
     private void eraseInputDisplay() {
-        int totalRows = prevInputRows + prevMenuRows;
-        if (totalRows > 0) {
-            for (int i = 0; i < totalRows; i++) {
-                terminal.puts(InfoCmp.Capability.carriage_return);
-                terminal.puts(InfoCmp.Capability.clr_eol);
-                if (i < totalRows - 1) {
-                    // Move up one line
-                    terminal.puts(InfoCmp.Capability.cursor_up, 1);
-                }
-            }
-            // After erasing, cursor is at the first row of the old input area.
-            // New content will print from here.
-            prevInputRows = 0;
-            prevMenuRows = 0;
-            if (promptDetached) {
-                // The prompt lived on its own line below a partial streaming
-                // line — move back up so StreamPrinter can continue that line.
-                terminal.puts(InfoCmp.Capability.cursor_up, 1);
-                promptDetached = false;
+        if (chromeRowsBelowCursor > 0) {
+            frame.moveDown(chromeRowsBelowCursor);
+        }
+        for (int row = 0; row < prevChromeRows; row++) {
+            frame.puts(InfoCmp.Capability.carriage_return);
+            frame.puts(InfoCmp.Capability.clr_eol);
+            if (row < prevChromeRows - 1 || promptDetached) {
+                frame.puts(InfoCmp.Capability.cursor_up, 1);
             }
         }
+        prevChromeRows = 0;
+        chromeRowsBelowCursor = 0;
+        promptDetached = false;
     }
 
-    private String buildPrompt() {
-        StringBuilder sb = new StringBuilder();
-        if (!modelName.isEmpty()) {
-            sb.append(modelName);
-        }
-        if (tokenCount > 0) {
-            if (!sb.isEmpty()) sb.append(" | ");
-            sb.append(tokenCount).append(" tok");
-        }
-        if (!sb.isEmpty()) {
-            sb.append(" > ");
-        } else {
-            sb.append("> ");
-        }
-        return sb.toString();
+    private int terminalWidth() {
+        int width = terminal.getWidth();
+        return width > 0 ? width : 80;
     }
 
-    private static int computeDisplayLines(String text, int width) {
-        if (text.isEmpty()) return 1;
-        int lines = 0;
-        int col = 0;
-        for (int i = 0; i < text.length(); ) {
-            int cp = text.codePointAt(i);
-            int charCount = Character.charCount(cp);
-            int w = MessageBlock.charDisplayWidth(cp);
-            if (col + w > width && col > 0) {
-                lines++;
-                col = w;
-            } else {
-                col += w;
-            }
-            i += charCount;
-        }
-        if (col > 0) lines++;
-        return Math.max(1, lines);
+    private void writeChromeLine(String line) {
+        frame.print(line);
+        frame.print("\r\n");
+        prevChromeRows++;
     }
 
     // ===== Completion menu =====
 
-    private void drawCompletionMenu() {
-        prevMenuRows = 0;
+    private void drawCompletionMenu(int width, int maxRows) {
         if (!completionVisible || completionEntries.isEmpty()) return;
-        int maxWidth = terminal.getWidth() - 4;
-        int menuHeight = Math.min(8, completionEntries.size());
-        for (int i = 0; i < menuHeight; i++) {
-            if (i >= completionEntries.size()) break;
+        int menuHeight = Math.min(Math.min(8, maxRows), completionEntries.size());
+        int first = Math.max(0, Math.min(completionSelectedIndex, completionEntries.size() - menuHeight));
+        for (int i = first; i < first + menuHeight; i++) {
             var entry = completionEntries.get(i);
             boolean selected = i == completionSelectedIndex;
             String prefix = selected ? "❯ " : "  ";
             String line = prefix + "/" + entry.name() + "  " + entry.description();
-            if (line.length() > maxWidth) line = line.substring(0, maxWidth);
             var style = selected ? StyleCatalog.PROMPT : StyleCatalog.ASSISTANT_MESSAGE;
-            terminal.writer().print(theme.apply(style, line).toAnsi(terminal));
-            terminal.writer().print("\n");
-            prevMenuRows++;
+            writeChromeLine(fitChrome(theme.apply(style, line), width));
         }
-        terminal.flush();
     }
 
     // ===== Permission prompt =====
 
-    private void drawPermissionPrompt() {
-        if (activePermissionPrompt == null) return;
-        int width = Math.max(20, terminal.getWidth() - 2);
+    private void drawPermissionPrompt(int width, int maxRows) {
+        HitlRequest request = activePermissionPrompt.request();
+        String header = "权限确认 · " + request.toolName();
+        String detail = "参数 " + singleLine(request.detail());
+        if (maxRows == 2) {
+            writeChromeLine(fitChrome(theme.apply(StyleCatalog.SYSTEM_MESSAGE, header + " · " + detail), width));
+        } else {
+            writeChromeLine(fitChrome(theme.apply(StyleCatalog.SYSTEM_MESSAGE, header), width));
+            writeChromeLine(fitChrome(theme.apply(StyleCatalog.ASSISTANT_MESSAGE, detail), width));
+            if (maxRows >= 6) {
+                writeChromeLine(fitChrome(theme.apply(StyleCatalog.ASSISTANT_MESSAGE,
+                    "原因 " + singleLine(request.reason())), width));
+            }
+        }
         String[] options = {
             "1. 允许本次",
-            "2. 永久放行（写入本地规则）",
+            "2. 在当前对话中允许",
             "3. 拒绝本次"
         };
-
-        terminal.writer().print("\n");
-        terminal.writer().print(theme.apply(StyleCatalog.SYSTEM_MESSAGE,
-            "┌─ 权限确认 " + "─".repeat(Math.max(0, width - 12))).toAnsi(terminal));
-        terminal.writer().print("\n");
-
-        String[] lines = {
-            "工具: " + activePermissionPrompt.toolName(),
-            "参数: " + activePermissionPrompt.detail(),
-            "原因: " + activePermissionPrompt.reason(),
-            ""
-        };
-        for (String line : lines) {
-            terminal.puts(InfoCmp.Capability.clr_eol);
-            terminal.writer().print(theme.apply(StyleCatalog.ASSISTANT_MESSAGE,
-                "│ " + truncate(line, width - 2)).toAnsi(terminal));
-            terminal.writer().print("\n");
-        }
-
-        for (int i = 0; i < options.length; i++) {
-            terminal.puts(InfoCmp.Capability.clr_eol);
+        int optionCount = Math.min(options.length, maxRows - prevChromeRows);
+        int first = Math.min(permissionPromptSelection, options.length - optionCount);
+        for (int i = first; i < first + optionCount; i++) {
             String prefix = i == permissionPromptSelection ? "❯ " : "  ";
             var style = i == permissionPromptSelection ? StyleCatalog.PROMPT : StyleCatalog.ASSISTANT_MESSAGE;
-            terminal.writer().print(theme.apply(style,
-                "│ " + prefix + options[i]).toAnsi(terminal));
-            terminal.writer().print("\n");
+            String line = fitChrome(theme.apply(style, prefix + options[i]), width);
+            if (i == first + optionCount - 1) {
+                frame.print(line);
+                prevChromeRows++;
+            } else {
+                writeChromeLine(line);
+            }
         }
-
-        terminal.writer().print(theme.apply(StyleCatalog.INPUT_BORDER,
-            "└" + "─".repeat(width)).toAnsi(terminal));
-        terminal.writer().print("\n");
-        terminal.flush();
     }
 
-    private static String truncate(String text, int maxLen) {
-        if (text == null) return "";
-        return text.length() <= maxLen ? text : text.substring(0, Math.max(0, maxLen - 3)) + "...";
+    private static String singleLine(String text) {
+        return text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
+    }
+
+    private String fitChrome(AttributedString text, int width) {
+        int columns = Math.max(1, width - 1);
+        if (text.columnLength() <= columns) {
+            return text.toAnsi(terminal);
+        }
+        return new AttributedStringBuilder()
+            .append(text.columnSubSequence(0, columns - 1))
+            .append("…", text.styleAt(0))
+            .toAnsi(terminal);
     }
 
     // ===== Block management =====

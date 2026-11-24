@@ -113,6 +113,9 @@ providers:
 |------|------|
 | 发送消息 | Enter |
 | 换行 | Alt+Enter（部分终端也可用 Ctrl+J） |
+| 移动输入光标 | ← / → |
+| 跳到当前行首 / 行尾 | Home / End |
+| 删除光标左侧 / 右侧字符 | Backspace / Delete |
 | 取消当前请求 / HITL 拒绝 | Esc |
 | 切换权限模式 | **Shift+Tab** |
 | 退出 | Ctrl+D（空输入）或 `/exit` |
@@ -188,7 +191,7 @@ rules:
   - "Write(*.env)": deny
 ```
 
-模式前缀：`=` exact、`~` regex、`!` not，默认 glob。HITL 可选择允许本次 / 永久允许 / 拒绝（永久写入 `permissions.local.yaml`）。
+模式前缀：`=` exact、`~` regex、`!` not，默认 glob。HITL 可选择「允许本次」「在当前对话中允许」或「拒绝本次」。当前对话的授权只在内存中保存。同一 Agent 在相同权限模式、工作目录和工具参数下可复用授权。执行 `/clear`、成功恢复会话或退出程序时，授权失效。
 
 ### 2. Skills
 

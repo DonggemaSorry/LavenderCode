@@ -42,7 +42,7 @@ class McpToolPermissionTest {
     void readOnlyMcpToolAllowedInDefaultMode() {
         var pipeline = PermissionPipeline.create(
             PermissionConfig.empty(), () -> PermissionMode.DEFAULT,
-            (req, f) -> HitlChoice.DENY, projectRoot, r -> {});
+            (req, f) -> HitlChoice.DENY);
         var ctx = ToolMetadata.from(new ToolCall("1", "mcp__github__search", Map.of()), projectRoot);
         assertThat(pipeline.evaluate(ctx, new AtomicBoolean(false)).allowed()).isTrue();
     }
@@ -51,7 +51,7 @@ class McpToolPermissionTest {
     void nonReadOnlyMcpToolAsksInDefaultMode() {
         var pipeline = PermissionPipeline.create(
             PermissionConfig.empty(), () -> PermissionMode.DEFAULT,
-            (req, f) -> HitlChoice.ALLOW_ONCE, projectRoot, r -> {});
+            (req, f) -> HitlChoice.ALLOW_ONCE);
         var ctx = ToolMetadata.from(new ToolCall("1", "mcp__github__create_issue", Map.of()), projectRoot);
         assertThat(pipeline.evaluate(ctx, new AtomicBoolean(false)).allowed()).isTrue();
     }
@@ -60,7 +60,7 @@ class McpToolPermissionTest {
     void nonReadOnlyMcpToolDeniedWhenUserDenies() {
         var pipeline = PermissionPipeline.create(
             PermissionConfig.empty(), () -> PermissionMode.DEFAULT,
-            (req, f) -> HitlChoice.DENY, projectRoot, r -> {});
+            (req, f) -> HitlChoice.DENY);
         var ctx = ToolMetadata.from(new ToolCall("1", "mcp__github__create_issue", Map.of()), projectRoot);
         var outcome = pipeline.evaluate(ctx, new AtomicBoolean(false));
         assertThat(outcome.denied()).isTrue();

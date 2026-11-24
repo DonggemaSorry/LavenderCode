@@ -57,10 +57,16 @@ final class TerminalKeyReader {
         if (esc == CsiKeyDecoder.KEY_BRACKETED_PASTE) {
             return new TerminalInput.Paste(readBracketedPasteContent());
         }
-        if (esc == CsiKeyDecoder.KEY_SHIFT_TAB) {
-            return new TerminalInput.Special(TerminalInput.SpecialKey.SHIFT_TAB);
-        }
-        return new TerminalInput.Escape();
+        return switch (esc) {
+            case 27 -> new TerminalInput.Escape();
+            case CsiKeyDecoder.KEY_SHIFT_TAB -> new TerminalInput.Special(TerminalInput.SpecialKey.SHIFT_TAB);
+            case CsiKeyDecoder.KEY_LEFT -> new TerminalInput.MoveCursor(TerminalInput.CursorDirection.LEFT);
+            case CsiKeyDecoder.KEY_RIGHT -> new TerminalInput.MoveCursor(TerminalInput.CursorDirection.RIGHT);
+            case CsiKeyDecoder.KEY_HOME -> new TerminalInput.MoveCursor(TerminalInput.CursorDirection.LINE_START);
+            case CsiKeyDecoder.KEY_END -> new TerminalInput.MoveCursor(TerminalInput.CursorDirection.LINE_END);
+            case CsiKeyDecoder.KEY_DELETE -> new TerminalInput.Delete();
+            default -> new TerminalInput.Ignored();
+        };
     }
 
     static String scrollCommandFor(int key) {
@@ -129,7 +135,7 @@ final class TerminalKeyReader {
             case '[' -> readCsiSequence();
             case 'O' -> readSs3Sequence();
             case '<' -> readMouseSequence();
-            default -> 27;
+            default -> 0;
         };
     }
 
@@ -138,15 +144,14 @@ final class TerminalKeyReader {
         while (true) {
             int c = timedRead();
             if (c < 0) {
-                return 27;
+                return 0;
             }
             char ch = (char) c;
             if (isCsiTerminator(ch)) {
                 if (ch == '~' && "200".equals(params.toString())) {
                     return CsiKeyDecoder.KEY_BRACKETED_PASTE;
                 }
-                int decoded = CsiKeyDecoder.decodeCsi(params.toString(), ch);
-                return decoded != 0 ? decoded : 27;
+                return CsiKeyDecoder.decodeCsi(params.toString(), ch);
             }
             params.append(ch);
         }
@@ -154,11 +159,7 @@ final class TerminalKeyReader {
 
     private int readSs3Sequence() throws IOException {
         int c = timedRead();
-        if (c < 0) {
-            return 27;
-        }
-        int decoded = CsiKeyDecoder.decodeSs3((char) c);
-        return decoded != 0 ? decoded : 27;
+        return c < 0 ? 0 : CsiKeyDecoder.decodeSs3((char) c);
     }
 
     private int readMouseSequence() throws IOException {
@@ -166,19 +167,18 @@ final class TerminalKeyReader {
         while (true) {
             int c = timedRead();
             if (c < 0) {
-                return 27;
+                return 0;
             }
             char ch = (char) c;
             if (ch == 'M' || ch == 'm') {
-                int decoded = CsiKeyDecoder.decodeMouse(params.toString());
-                return decoded != 0 ? decoded : 27;
+                return CsiKeyDecoder.decodeMouse(params.toString());
             }
             params.append(ch);
         }
     }
 
     private static boolean isCsiTerminator(char ch) {
-        return (ch >= 'A' && ch <= 'Z') || ch == '~' || ch == 'M' || ch == 'm';
+        return ch >= '@' && ch <= '~';
     }
 
     private int timedRead() throws IOException {

@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.Consumer;
 
 public sealed interface RenderEvent
     permits RenderEvent.AppendToMessage,
@@ -61,7 +62,16 @@ public sealed interface RenderEvent
         }
     }
 
-    record PermissionPrompt(HitlRequest request, CompletableFuture<HitlChoice> future) implements RenderEvent {}
+    record PermissionPrompt(HitlRequest request, CompletableFuture<HitlChoice> future,
+                            Consumer<PermissionPrompt> onShown) implements RenderEvent {
+        public PermissionPrompt(HitlRequest request, CompletableFuture<HitlChoice> future) {
+            this(request, future, prompt -> {});
+        }
+
+        void markShown() {
+            onShown.accept(this);
+        }
+    }
 
     record PermissionPromptDismiss() implements RenderEvent {}
 

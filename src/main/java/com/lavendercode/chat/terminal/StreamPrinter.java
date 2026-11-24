@@ -1,11 +1,12 @@
 package com.lavendercode.chat.terminal;
 
-import com.lavendercode.core.provider.Role;
 import org.jline.terminal.Terminal;
 import org.jline.utils.AttributedString;
+import org.jline.utils.AttributedStringBuilder;
 import org.jline.utils.AttributedStyle;
 import org.jline.utils.InfoCmp;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -15,8 +16,6 @@ import java.util.List;
  */
 final class StreamPrinter {
 
-    private static final AttributedStyle ROLE_ASSISTANT =
-        AttributedStyle.DEFAULT.foreground(AttributedStyle.CYAN);
     private static final AttributedStyle ROLE_SYSTEM =
         AttributedStyle.DEFAULT.foreground(AttributedStyle.YELLOW);
     private static final AttributedStyle TOOL_STYLE =
@@ -27,182 +26,200 @@ final class StreamPrinter {
         AttributedStyle.DEFAULT.foreground(220, 80, 80);
 
     private final Terminal terminal;
+    private final TerminalFrame frame;
+    private final boolean ownsFrame;
+    private final AttributedString assistantPrefix;
+    private final AttributedStyle userStyle;
 
-    /** Number of block lines printed for the current AI message. */
+    /** Number of block rows already committed to terminal history. */
     private int printedLineCount;
-
-    /** Whether a partial (incomplete) line was printed and needs overwrite on next update. */
-    private boolean hasPartialLine;
+    private List<String> previewRows = List.of();
 
     StreamPrinter(Terminal terminal) {
+        this(terminal, new TerminalFrame(terminal), Theme.dark(), true);
+    }
+
+    StreamPrinter(Terminal terminal, TerminalFrame frame, Theme theme) {
+        this(terminal, frame, theme, false);
+    }
+
+    private StreamPrinter(Terminal terminal, TerminalFrame frame, Theme theme, boolean ownsFrame) {
         this.terminal = terminal;
+        this.frame = frame;
+        this.ownsFrame = ownsFrame;
+        var rail = theme.styles().getOrDefault(StyleCatalog.ASSISTANT_BORDER, AttributedStyle.DEFAULT);
+        var user = theme.styles().getOrDefault(StyleCatalog.USER_MESSAGE, AttributedStyle.DEFAULT);
+        Integer colors = terminal.getNumericCapability(InfoCmp.Capability.max_colors);
+        if (colors != null && colors < 256) {
+            // Use basic ANSI colors when the terminal advertises a small palette.
+            rail = rail.foregroundDefault().foreground(AttributedStyle.MAGENTA);
+            user = user.foregroundDefault().foreground(AttributedStyle.CYAN);
+        }
+        this.assistantPrefix = new AttributedString("│ ", rail);
+        this.userStyle = user;
     }
 
     // ===== Streaming content =====
 
-    /**
-     * Incrementally prints new content lines from the AI message block.
-     * Complete lines (index 0..totalLines-2) are printed once with role prefix.
-     * The partial last line (index totalLines-1) is overwritten on each call.
-     */
     void appendIncremental(MessageBlock block) {
-        List<RenderedLine> lines = block.allLines();
-        int totalLines = lines.size();
-        if (totalLines == 0) return;
-
-        int completeCount = totalLines - 1;
-
-        // 表格行闭合后会进入缓冲，block 行数可能暂时回缩；
-        // 此时只需清掉屏幕上的部分行预览，避免重复打印已打印行。
-        if (completeCount < printedLineCount) {
-            if (hasPartialLine) {
-                terminal.puts(InfoCmp.Capability.carriage_return);
-                terminal.puts(InfoCmp.Capability.clr_eol);
-                hasPartialLine = false;
-                terminal.flush();
-            }
-            return;
-        }
-
-        // Print new complete lines (those beyond what we already printed)
-        for (int i = printedLineCount; i < completeCount; i++) {
-            if (hasPartialLine) {
-                // Overwrite the partial line with this complete line
-                terminal.puts(InfoCmp.Capability.carriage_return);
-                terminal.puts(InfoCmp.Capability.clr_eol);
-                printAssistantPrefix();
-                printLineSegments(lines.get(i));
-                terminal.writer().print("\n");
-                hasPartialLine = false;
-            } else {
-                printAssistantPrefix();
-                printLineSegments(lines.get(i));
-                terminal.writer().print("\n");
-            }
-        }
-
-        // Update partial last line (overwrite in-place)
-        if (totalLines > completeCount) {
-            RenderedLine partial = lines.get(completeCount);
-            if (hasPartialLine) {
-                terminal.puts(InfoCmp.Capability.carriage_return);
-                terminal.puts(InfoCmp.Capability.clr_eol);
-            }
-            printAssistantPrefix();
-            printLineSegments(partial);
-            hasPartialLine = true;
-            printedLineCount = completeCount;
-        } else {
-            // No partial line (content ended on a newline)
-            printedLineCount = completeCount;
-            hasPartialLine = false;
-        }
-        terminal.flush();
+        printRows(block.allLines(), block.stableLineCount());
+        flushOwnedFrame();
     }
 
-    /**
-     * Finalizes the current AI message: overwrites the displayed partial
-     * line and prints all remaining (now styled) lines of the block.
-     */
     void finalizeMessage(MessageBlock block) {
         List<RenderedLine> lines = block != null ? block.allLines() : List.of();
-        if (hasPartialLine) {
-            if (printedLineCount < lines.size()) {
-                // Remaining styled lines will overwrite the partial row
-                terminal.puts(InfoCmp.Capability.carriage_return);
-                terminal.puts(InfoCmp.Capability.clr_eol);
-            } else {
-                // Nothing to overwrite with — keep the displayed text
-                terminal.writer().print("\n");
-            }
-            hasPartialLine = false;
-        }
-        for (int i = printedLineCount; i < lines.size(); i++) {
-            printAssistantPrefix();
-            printLineSegments(lines.get(i));
-            terminal.writer().print("\n");
-        }
-        terminal.flush();
+        printRows(lines, lines.size());
         reset();
+        flushOwnedFrame();
+    }
+
+    private void printRows(List<RenderedLine> lines, int stableCount) {
+        // Keep the mutable tail in the viewport with room for the composer.
+        int previewLimit = frame.canRepaintRows() ? Math.max(1, terminal.getHeight() / 3) : 0;
+        int firstPreviewRow = Math.max(stableCount, lines.size() - previewLimit);
+        List<String> rows = new ArrayList<>();
+        for (int i = printedLineCount; i < stableCount; i++) {
+            rows.add(formatRow(lines.get(i)));
+        }
+        int newlyCommitted = rows.size();
+        for (int i = firstPreviewRow; i < lines.size(); i++) {
+            rows.add(formatRow(lines.get(i)));
+        }
+        int newPreviewSize = rows.size() - newlyCommitted;
+        paintRows(rows, newPreviewSize);
+        previewRows = List.copyOf(rows.subList(newlyCommitted, rows.size()));
+        printedLineCount = Math.max(stableCount, printedLineCount);
+    }
+
+    private void paintRows(List<String> rows, int newPreviewSize) {
+        int unchanged = 0;
+        while (unchanged < rows.size() && unchanged < previewRows.size()
+                && rows.get(unchanged).equals(previewRows.get(unchanged))) {
+            unchanged++;
+        }
+
+        int row = Math.max(0, previewRows.size() - 1);
+        if (unchanged < rows.size()) {
+            if (unchanged > row) {
+                newline();
+            } else if (!previewRows.isEmpty()) {
+                moveRow(row, unchanged);
+                frame.puts(InfoCmp.Capability.carriage_return);
+            }
+            for (int i = unchanged; i < rows.size(); i++) {
+                if (i > unchanged) newline();
+                frame.print(rows.get(i));
+                if (i < previewRows.size()) frame.puts(InfoCmp.Capability.clr_eol);
+            }
+            row = rows.size() - 1;
+        }
+
+        // Styling or table buffering can shrink the preview and leave stale rows below it.
+        for (int i = rows.size(); i < previewRows.size(); i++) {
+            moveRow(row, i);
+            frame.puts(InfoCmp.Capability.carriage_return);
+            frame.puts(InfoCmp.Capability.clr_eol);
+            row = i;
+        }
+
+        int targetRow = newPreviewSize == 0 ? rows.size() : rows.size() - 1;
+        if (row < targetRow) {
+            newline();
+        } else if (row > targetRow) {
+            moveRow(row, targetRow);
+        }
+    }
+
+    private void moveRow(int from, int to) {
+        InfoCmp.Capability direction = from > to
+            ? InfoCmp.Capability.cursor_up : InfoCmp.Capability.cursor_down;
+        for (int i = 0; i < Math.abs(from - to); i++) {
+            frame.puts(direction);
+        }
+    }
+
+    private void newline() {
+        frame.print("\r\n");
+    }
+
+    private void flushOwnedFrame() {
+        if (ownsFrame) frame.flush();
     }
 
     // ===== Tool rows =====
 
     void printToolCall(String toolName, String paramsSummary) {
-        if (hasPartialLine) {
-            // Finish the partial content line first
-            terminal.writer().print("\n");
-            hasPartialLine = false;
-        }
+        clearPreview();
         String shortName = shortenToolName(toolName);
         String line = "● " + shortName;
         if (paramsSummary != null && !paramsSummary.isEmpty()) {
             line += "(" + paramsSummary + ")";
         }
         line += "  → running";
-        terminal.writer().print(new AttributedString(line, TOOL_STYLE).toAnsi(terminal));
-        terminal.writer().print("\n");
-        terminal.flush();
+        frame.print(new AttributedString(line, TOOL_STYLE).toAnsi(terminal));
+        newline();
+        flushOwnedFrame();
     }
 
     void printToolResult(String summary, boolean success) {
-        if (hasPartialLine) {
-            terminal.writer().print("\n");
-            hasPartialLine = false;
-        }
+        clearPreview();
         AttributedStyle style = success ? TOOL_OK_STYLE : TOOL_ERR_STYLE;
         String prefix = success ? "  ✓ " : "  ✗ ";
         String line = prefix + (summary != null ? summary : "");
-        terminal.writer().print(new AttributedString(line, style).toAnsi(terminal));
-        terminal.writer().print("\n");
-        terminal.flush();
+        frame.print(new AttributedString(line, style).toAnsi(terminal));
+        newline();
+        flushOwnedFrame();
     }
 
     // ===== Direct message printing =====
 
     void printUserMessage(String text) {
-        if (hasPartialLine) {
-            terminal.writer().print("\n");
-            hasPartialLine = false;
+        clearPreview();
+        String[] lines = text.split("\\r\\n|[\\r\\n]", -1);
+        var firstLine = new AttributedStringBuilder()
+            .append("You: ", userStyle.bold())
+            .append(lines[0], userStyle);
+        frame.print(firstLine.toAnsi(terminal));
+        newline();
+        for (int i = 1; i < lines.length; i++) {
+            frame.print(new AttributedString(lines[i], userStyle).toAnsi(terminal));
+            newline();
         }
-        terminal.writer().print(new AttributedString("You: ",
-            AttributedStyle.DEFAULT.bold()).toAnsi(terminal));
-        terminal.writer().print(text);
-        terminal.writer().print("\n");
-        terminal.flush();
+        flushOwnedFrame();
     }
 
     void printSystemMessage(String text) {
-        if (hasPartialLine) {
-            terminal.writer().print("\n");
-            hasPartialLine = false;
-        }
-        terminal.writer().print(new AttributedString(text, ROLE_SYSTEM).toAnsi(terminal));
-        terminal.writer().print("\n");
-        terminal.flush();
+        clearPreview();
+        frame.print(new AttributedString(text, ROLE_SYSTEM).toAnsi(terminal));
+        newline();
+        flushOwnedFrame();
     }
 
     // ===== State management =====
 
     void reset() {
         printedLineCount = 0;
-        hasPartialLine = false;
+        previewRows = List.of();
     }
 
     int printedLineCount() { return printedLineCount; }
 
-    boolean hasPartialLine() { return hasPartialLine; }
+    boolean hasPartialLine() { return !previewRows.isEmpty(); }
 
     // ===== Internal helpers =====
 
-    private void printAssistantPrefix() {
-        terminal.writer().print(new AttributedString("│ ", ROLE_ASSISTANT).toAnsi(terminal));
+    private void clearPreview() {
+        paintRows(List.of(), 0);
+        previewRows = List.of();
     }
 
-    private void printLineSegments(RenderedLine line) {
+    private String formatRow(RenderedLine line) {
+        AttributedStringBuilder styled = new AttributedStringBuilder();
+        styled.append(assistantPrefix);
         for (AttributedString seg : line.segments()) {
-            terminal.writer().print(seg.toAnsi(terminal));
+            styled.append(seg);
         }
+        return styled.toAnsi(terminal);
     }
 
     private static String shortenToolName(String toolName) {

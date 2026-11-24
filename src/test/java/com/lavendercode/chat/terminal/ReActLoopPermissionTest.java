@@ -30,9 +30,7 @@ class ReActLoopPermissionTest {
         PermissionPipeline pipeline = PermissionPipeline.create(
             PermissionConfig.empty(),
             () -> PermissionMode.DEFAULT,
-            (request, cancelFlag) -> HitlChoice.DENY,
-            root,
-            rules -> {});
+            (request, cancelFlag) -> HitlChoice.DENY);
         batchExecutor = new BatchingToolExecutor(30, 120, pipeline, root);
     }
 

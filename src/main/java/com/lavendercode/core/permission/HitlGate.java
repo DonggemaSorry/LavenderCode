@@ -1,7 +1,7 @@
 package com.lavendercode.core.permission;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 public interface HitlGate {
-    HitlChoice awaitDecision(HitlRequest request, AtomicBoolean cancelFlag);
+    HitlChoice awaitDecision(HitlRequest request, BooleanSupplier isCancelled);
 }

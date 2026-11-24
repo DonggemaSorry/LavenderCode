@@ -35,7 +35,8 @@ public class BatchingToolExecutor {
         this.pipeline = pipeline;
         this.projectRoot = projectRoot;
         this.hookEngine = hookEngine;
-        this.toolContext = toolContext != null ? toolContext : ToolContext.empty();
+        this.toolContext = toolContext != null && toolContext.cwd().isPresent()
+            ? toolContext : ToolContext.empty().withCwd(projectRoot);
     }
 
     public BatchingToolExecutor withToolContext(ToolContext ctx) {
@@ -110,7 +111,7 @@ public class BatchingToolExecutor {
             return ToolResult.error("TOOL_NOT_FOUND", "工具未注册·" + tc.name(), tc.name());
         }
 
-        ToolCallContext ctx = ToolMetadata.from(tc, projectRoot);
+        ToolCallContext ctx = ToolMetadata.from(tc, projectRoot, toolContext);
         PermissionOutcome outcome = pipeline.evaluate(ctx, cancelFlag);
         if (outcome.denied()) {
             PermissionDecision.Deny deny = outcome.deny();

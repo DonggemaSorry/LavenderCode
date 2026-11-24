@@ -1,6 +1,8 @@
 package com.lavendercode.core.memory;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.provider.LlmProvider;
@@ -11,33 +13,53 @@ import com.lavendercode.core.provider.StreamEventIterator;
 import com.lavendercode.core.prompt.PromptContext;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 public class MemoryService {
     private static final int MAX_INDEX_CHARS = 25 * 1024;
     private static final String TRUNCATED_MARKER = "\n(index truncated)";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final Logger logger = Logger.getLogger(MemoryService.class.getName());
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+        .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String ALLOWED_NOTE_TYPES = Arrays.stream(MemoryNoteType.values())
+        .map(Enum::name).collect(Collectors.joining("|"));
+    private static final ReentrantLock LOG_LOCK = new ReentrantLock();
+
+    /** The log path is null when the diagnostic could not be written. */
+    public record UpdateFailure(boolean invalidResponse, Path logPath) {}
+
+    private enum UpdateStage {
+        REQUEST, PARSE, APPLY, LOAD_INDEX
+    }
 
     private final Path projectMemoryDir;
     private final Path userMemoryDir;
+    private final Path updateLog;
     private final ReentrantLock updateLock = new ReentrantLock();
     private volatile String indexCache = "";
 
     public MemoryService(Path projectRoot, Path userHome) {
         this.projectMemoryDir = projectRoot.resolve(".lavendercode/memory");
         this.userMemoryDir = userHome.resolve(".lavendercode/memory");
+        this.updateLog = projectRoot.resolve(".lavendercode/logs/memory.log").toAbsolutePath().normalize();
     }
 
     public String loadIndex() throws IOException {
@@ -89,7 +111,7 @@ public class MemoryService {
     public List<MemoryAction> parseActions(String json) throws IOException {
         String array = extractJsonArray(stripMarkdownFence(json == null ? "" : json.trim()));
         if (array.isBlank()) {
-            return List.of();
+            throw new IOException("Memory update response did not contain a complete JSON array");
         }
         return MAPPER.readValue(array, new TypeReference<>() {});
     }
@@ -125,21 +147,85 @@ public class MemoryService {
                                  List<Message> recentMessages,
                                  int turnCount,
                                  String lastUserMessage) {
+        maybeUpdateAsync(provider, config, recentMessages, turnCount, lastUserMessage, failure -> {});
+    }
+
+    public void maybeUpdateAsync(LlmProvider provider, LlmConfig config,
+                                 List<Message> recentMessages,
+                                 int turnCount,
+                                 String lastUserMessage,
+                                 Consumer<UpdateFailure> onFailure) {
         if (!shouldUpdate(turnCount, lastUserMessage)) {
             return;
         }
 
         Thread.startVirtualThread(() -> {
+            UpdateStage stage = UpdateStage.REQUEST;
             try {
                 String response = requestMemoryActions(provider, config, recentMessages);
+                stage = UpdateStage.PARSE;
                 List<MemoryAction> actions = parseActions(response);
+                stage = UpdateStage.APPLY;
                 applyActions(actions);
+                stage = UpdateStage.LOAD_INDEX;
                 loadIndex();
-            } catch (Throwable e) {
-                logger.log(Level.WARNING, "Memory update failed: " + e.getMessage(), e);
-                // Memory updates must never affect the foreground chat turn.
+            } catch (Throwable failure) {
+                Path logPath = logUpdateFailure(stage, failure);
+                try {
+                    onFailure.accept(new UpdateFailure(stage == UpdateStage.PARSE, logPath));
+                } catch (RuntimeException ignored) {
+                    // A failed notification must not affect the foreground turn.
+                }
             }
         });
+    }
+
+    private Path logUpdateFailure(UpdateStage stage, Throwable failure) {
+        StringBuilder record = new StringBuilder()
+            .append('[').append(OffsetDateTime.now(ZoneOffset.UTC)).append("] Memory update failed during ")
+            .append(stage.name().toLowerCase(Locale.ROOT)).append('\n');
+        appendDiagnostic(record, "", failure, Collections.newSetFromMap(new IdentityHashMap<>()));
+        record.append('\n');
+        LOG_LOCK.lock();
+        try {
+            Files.createDirectories(updateLog.getParent());
+            try (FileChannel channel = FileChannel.open(updateLog, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                var lock = channel.lock()) {
+                channel.position(channel.size());
+                ByteBuffer data = StandardCharsets.UTF_8.encode(record.toString());
+                while (data.hasRemaining()) {
+                    channel.write(data);
+                }
+            }
+            return updateLog;
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        } finally {
+            LOG_LOCK.unlock();
+        }
+    }
+
+    private static void appendDiagnostic(StringBuilder record, String label, Throwable failure, Set<Throwable> seen) {
+        // Exception messages can include model tokens or provider response bodies.
+        record.append(label).append(failure.getClass().getName());
+        if (!seen.add(failure)) {
+            record.append(" (already recorded)\n");
+            return;
+        }
+        if (failure instanceof JsonProcessingException json && json.getLocation() != null) {
+            record.append(" at JSON line ").append(json.getLocation().getLineNr())
+                .append(", column ").append(json.getLocation().getColumnNr());
+        }
+        record.append('\n');
+        for (StackTraceElement frame : failure.getStackTrace()) {
+            record.append("\tat ").append(frame).append('\n');
+        }
+        for (Throwable suppressed : failure.getSuppressed()) {
+            appendDiagnostic(record, "Suppressed: ", suppressed, seen);
+        }
+        if (failure.getCause() != null) {
+            appendDiagnostic(record, "Caused by: ", failure.getCause(), seen);
+        }
     }
 
     private String requestMemoryActions(LlmProvider provider, LlmConfig config,
@@ -183,9 +269,9 @@ public class MemoryService {
         prompt.append("""
 
             Emit actions with fields:
-            action (create|update|delete), level (project|user), type, title, slug, filename, content.
+            action (create|update|delete), level (project|user), type (%s), title, slug, filename, content.
             Use [] when no memory update is needed.
-            """);
+            """.formatted(ALLOWED_NOTE_TYPES));
         return prompt.toString();
     }
 

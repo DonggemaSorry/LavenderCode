@@ -3,7 +3,7 @@ package com.lavendercode.core.subagent;
 import com.lavendercode.core.permission.HitlChoice;
 import com.lavendercode.core.permission.HitlGate;
 import com.lavendercode.core.permission.HitlRequest;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 public final class SubAgentHitlGate implements HitlGate {
 
@@ -16,10 +16,10 @@ public final class SubAgentHitlGate implements HitlGate {
     }
 
     @Override
-    public HitlChoice awaitDecision(HitlRequest request, AtomicBoolean cancelFlag) {
+    public HitlChoice awaitDecision(HitlRequest request, BooleanSupplier isCancelled) {
         String prefixedDetail = "[来自 SubAgent " + agentName + "] " + request.detail();
         HitlRequest wrapped = new HitlRequest(
             request.toolName(), prefixedDetail, request.reason(), request.selectedIndex());
-        return delegate.awaitDecision(wrapped, cancelFlag);
+        return delegate.awaitDecision(wrapped, isCancelled);
     }
 }

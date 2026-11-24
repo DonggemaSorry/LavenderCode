@@ -65,6 +65,7 @@ final class CommandContextImpl implements CommandContext {
         }
 
         orch.deltaBuffer.forceFlush();
+        orch.resetSessionApprovals();
         if (orch.sessionManager instanceof PersistingSessionManager persisting && orch.projectRoot != null) {
             persisting.suspendPersistence();
             persisting.clear();

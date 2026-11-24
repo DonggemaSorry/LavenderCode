@@ -4,6 +4,7 @@ import com.lavendercode.chat.terminal.BatchingToolExecutor;
 import com.lavendercode.chat.terminal.TaskNotificationQueue;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.permission.HitlGate;
+import com.lavendercode.core.permission.PermissionConfig;
 import com.lavendercode.core.permission.PermissionMode;
 import com.lavendercode.core.permission.PermissionPipeline;
 import com.lavendercode.core.provider.LlmProvider;
@@ -63,12 +64,9 @@ public record SubAgentServices(
 
     public SubAgentLoopRunner.ToolBatchExecutor createToolExecutor(AgentDefinition def, ToolContext ctx) {
         PermissionMode mode = def.permissionMode() != null ? def.permissionMode() : PermissionMode.DEFAULT;
-        var subPipeline = parentPipeline != null
-            ? SubAgentPermissionPipeline.create(
-                parentPipeline.ruleEngineLayer(), mode, hitlGate, projectRoot, def.name(), r -> {})
-            : SubAgentPermissionPipeline.create(
-                com.lavendercode.core.permission.RuleEngineLayer.ofRules(List.of()),
-                mode, hitlGate, projectRoot, def.name(), r -> {});
+        var pipeline = parentPipeline != null ? parentPipeline
+            : PermissionPipeline.create(PermissionConfig.empty(), () -> mode, hitlGate);
+        var subPipeline = pipeline.forSubAgent(mode, new SubAgentHitlGate(hitlGate, def.name()));
         Options opts = options != null ? options : new Options();
         var batch = new BatchingToolExecutor(
             opts.fileOperationTimeoutSeconds(),

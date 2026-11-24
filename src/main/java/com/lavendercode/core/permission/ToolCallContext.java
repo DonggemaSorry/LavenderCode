@@ -12,4 +12,5 @@ public record ToolCallContext(
     String matchKey,
     List<Path> sandboxPaths,
     Path projectRoot,
+    Path workingDirectory,
     boolean parseFailed) {}

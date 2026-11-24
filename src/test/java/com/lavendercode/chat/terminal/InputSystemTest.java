@@ -1,6 +1,14 @@
 package com.lavendercode.chat.terminal;
 
+import org.jline.terminal.impl.DumbTerminal;
 import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class InputSystemTest {
@@ -21,5 +29,48 @@ class InputSystemTest {
     void scrollEventRecordHoldsCommand() {
         var event = new InputEvent.ScrollEvent("up");
         assertThat(event.command()).isEqualTo("up");
+    }
+
+    @Test
+    void arrowsAndDeleteEditTheMiddleOfTheDraftWithoutCancelling() throws Exception {
+        assertThat(readEvents("abcd\033[D\033OD\033[C\033[3~X\r"))
+            .containsExactly(new InputEvent.SendMessage("abcX"), new InputEvent.Shutdown());
+    }
+
+    @Test
+    void homeAndEndMoveWithinTheCurrentLine() throws Exception {
+        assertThat(readEvents("first\nsecond\033OH>\033[D\033[D\033[HX\033[F!\r"))
+            .containsExactly(new InputEvent.SendMessage("Xfirst!\n>second"), new InputEvent.Shutdown());
+    }
+
+    @Test
+    void backspaceAndDeleteRemoveWholeEmojiInAChineseDraft() throws Exception {
+        assertThat(readEvents("\033[200~甲👩‍💻👍🏽乙\033[201~\033[D\177\033[D\033[3~中\r"))
+            .containsExactly(new InputEvent.SendMessage("甲中乙"), new InputEvent.Shutdown());
+    }
+
+    @Test
+    void onlyStandaloneEscapeCancels() throws Exception {
+        assertThat(readEvents("a\033[99~\033[99z\033OPb\r\033"))
+            .containsExactly(new InputEvent.SendMessage("ab"), new InputEvent.CancelAgent(), new InputEvent.Shutdown());
+    }
+
+    private static List<InputEvent> readEvents(String keys) throws Exception {
+        var inputQueue = new LinkedBlockingQueue<InputEvent>();
+        var renderQueue = new LinkedBlockingQueue<RenderEvent>() {
+            @Override
+            public void put(RenderEvent event) throws InterruptedException {
+                if (event instanceof RenderEvent.UpdateInputDraft draft && draft.done() != null) {
+                    draft.done().countDown();
+                }
+                super.put(event);
+            }
+        };
+        var input = new ByteArrayInputStream(keys.getBytes(StandardCharsets.UTF_8));
+        try (var terminal = new DumbTerminal("test", "dumb", input, new ByteArrayOutputStream(),
+            StandardCharsets.UTF_8)) {
+            new InputSystem(terminal, inputQueue, renderQueue, new InputAreaLayout()).run();
+        }
+        return List.copyOf(inputQueue);
     }
 }

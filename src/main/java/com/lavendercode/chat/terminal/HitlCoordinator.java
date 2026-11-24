@@ -5,74 +5,87 @@ import com.lavendercode.core.permission.HitlGate;
 import com.lavendercode.core.permission.HitlRequest;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 public final class HitlCoordinator implements HitlGate {
     private final BlockingQueue<RenderEvent> renderQueue;
-    private final AtomicReference<CompletableFuture<HitlChoice>> pending = new AtomicReference<>();
-    private volatile HitlRequest currentRequest;
-    private volatile int selectedIndex;
+    private CompletableFuture<HitlChoice> pending;
+    private HitlRequest currentRequest;
+    private RenderEvent.PermissionPrompt visiblePrompt;
+    private int selectedIndex;
 
     public HitlCoordinator(BlockingQueue<RenderEvent> renderQueue) {
         this.renderQueue = renderQueue;
     }
 
-    public boolean isAwaiting() {
-        CompletableFuture<HitlChoice> future = pending.get();
-        return future != null && !future.isDone();
+    synchronized RenderEvent.PermissionPrompt visiblePrompt() {
+        return visiblePrompt != null && !visiblePrompt.future().isDone() ? visiblePrompt : null;
     }
 
-    public int selectedIndex() {
-        return selectedIndex;
-    }
-
-    public void navigateSelection(int delta) {
-        if (!isAwaiting() || currentRequest == null) {
+    synchronized void navigateSelection(CompletableFuture<HitlChoice> expected, int delta) {
+        if (pending != expected || expected.isDone()) {
             return;
         }
         selectedIndex = Math.max(0, Math.min(2, selectedIndex + delta));
-        offerPrompt(currentRequest, pending.get());
+        offerPrompt();
     }
 
     @Override
-    public HitlChoice awaitDecision(HitlRequest request, AtomicBoolean cancelFlag) {
+    public HitlChoice awaitDecision(HitlRequest request, BooleanSupplier isCancelled) {
         CompletableFuture<HitlChoice> future = new CompletableFuture<>();
-        pending.set(future);
-        currentRequest = request;
-        selectedIndex = request.selectedIndex();
-        offerPrompt(request, future);
         try {
-            while (!future.isDone()) {
-                if (cancelFlag.get()) {
-                    future.complete(HitlChoice.DENY);
-                    break;
+            synchronized (this) {
+                // Finish drawing and dismissing one prompt before publishing the next.
+                while (pending != null && !isCancelled.getAsBoolean()) {
+                    wait(50);
                 }
-                Thread.sleep(50);
+                if (isCancelled.getAsBoolean()) {
+                    return HitlChoice.DENY;
+                }
+                pending = future;
+                currentRequest = request;
+                selectedIndex = request.selectedIndex();
+                offerPrompt();
+                while (!future.isDone() && !isCancelled.getAsBoolean()) {
+                    wait(50);
+                }
+                return future.getNow(HitlChoice.DENY);
             }
-            return future.getNow(HitlChoice.DENY);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            future.complete(HitlChoice.DENY);
             return HitlChoice.DENY;
         } finally {
-            pending.set(null);
+            dismiss(future);
+        }
+    }
+
+    synchronized void complete(CompletableFuture<HitlChoice> expected, HitlChoice choice) {
+        if (pending == expected && expected != null) {
+            expected.complete(choice);
+            notifyAll();
+        }
+    }
+
+    private synchronized void dismiss(CompletableFuture<HitlChoice> future) {
+        if (pending == future) {
+            future.complete(HitlChoice.DENY);
+            pending = null;
             currentRequest = null;
-            selectedIndex = 0;
+            visiblePrompt = null;
             renderQueue.offer(new RenderEvent.PermissionPromptDismiss());
+            notifyAll();
         }
     }
 
-    public void complete(HitlChoice choice) {
-        CompletableFuture<HitlChoice> future = pending.get();
-        if (future != null) {
-            future.complete(choice);
-        }
+    private void offerPrompt() {
+        HitlRequest request = new HitlRequest(currentRequest.toolName(), currentRequest.detail(),
+            currentRequest.reason(), selectedIndex);
+        renderQueue.offer(new RenderEvent.PermissionPrompt(request, pending, this::markVisible));
     }
 
-    private void offerPrompt(HitlRequest request, CompletableFuture<HitlChoice> future) {
-        renderQueue.offer(new RenderEvent.PermissionPrompt(
-            new HitlRequest(request.toolName(), request.detail(), request.reason(), selectedIndex),
-            future));
+    private synchronized void markVisible(RenderEvent.PermissionPrompt prompt) {
+        if (pending == prompt.future() && !pending.isDone()) {
+            visiblePrompt = prompt;
+        }
     }
 }

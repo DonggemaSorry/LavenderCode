@@ -10,6 +10,9 @@ import java.util.UUID;
 
 public class MessageBlock {
 
+    private static final AttributedStyle ASSISTANT_TEXT_STYLE =
+        AttributedStyle.DEFAULT.foreground(AttributedStyle.WHITE);
+
     private final UUID id;
     private final Role role;
     private boolean isComplete;
@@ -40,6 +43,18 @@ public class MessageBlock {
 
     public int lineCount() {
         return cachedLineCount;
+    }
+
+    /** First rendered row that can still change while the message is streaming. */
+    int stableLineCount() {
+        if (isComplete || segments.isEmpty()) return cachedLineCount;
+
+        Segment tail = segments.getLast();
+        int earlierRows = cachedLineCount - tail.lines.size();
+        if (tail instanceof ContentSegment content) {
+            return earlierRows + content.partialStart;
+        }
+        return earlierRows;
     }
 
     private void recalcLineCount() {
@@ -270,7 +285,9 @@ public class MessageBlock {
             out.add(new RenderedLine(new AttributedString(text,
                     AttributedStyle.DEFAULT.italic())));
         } else {
-            out.add(new RenderedLine(new AttributedString(text)));
+            // Match the Markdown renderer's normal foreground on preview rows.
+            AttributedStyle style = role == Role.ASSISTANT ? ASSISTANT_TEXT_STYLE : AttributedStyle.DEFAULT;
+            out.add(new RenderedLine(new AttributedString(text, style)));
         }
     }
 

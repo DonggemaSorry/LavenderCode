@@ -1,116 +1,78 @@
 package com.lavendercode.core.permission;
 
-import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public final class PermissionPipeline implements PermissionEvaluator {
 
     private final List<PermissionLayer> layers;
     private final HitlGate hitlGate;
-    private final Path projectRoot;
-    private final AtomicReference<RuleEngineLayer> ruleEngineRef;
-    private final Consumer<List<PermissionRule>> reloadLocalRules;
+    private final Supplier<PermissionMode> modeSupplier;
+    private volatile SessionApprovals sessionApprovals = new SessionApprovals();
 
-    private PermissionPipeline(
-        List<PermissionLayer> layers,
-        HitlGate hitlGate,
-        Path projectRoot,
-        AtomicReference<RuleEngineLayer> ruleEngineRef,
-        Consumer<List<PermissionRule>> reloadLocalRules) {
+    private PermissionPipeline(List<PermissionLayer> layers, HitlGate hitlGate,
+                               Supplier<PermissionMode> modeSupplier) {
         this.layers = layers;
         this.hitlGate = hitlGate;
-        this.projectRoot = projectRoot;
-        this.ruleEngineRef = ruleEngineRef;
-        this.reloadLocalRules = reloadLocalRules;
+        this.modeSupplier = modeSupplier;
     }
 
-    public static PermissionPipeline create(
-        PermissionConfig config,
-        Supplier<PermissionMode> modeSupplier,
-        HitlGate hitlGate,
-        Path projectRoot,
-        Consumer<List<PermissionRule>> reloadLocalRules) {
-        AtomicReference<RuleEngineLayer> ruleEngineRef = new AtomicReference<>(
-            RuleEngineLayer.fromTiers(config.localRules(), config.projectRules(), config.userRules()));
-        PermissionLayer ruleLayer = ctx -> ruleEngineRef.get().evaluate(ctx);
+    public static PermissionPipeline create(PermissionConfig config, Supplier<PermissionMode> modeSupplier,
+                                            HitlGate hitlGate) {
         List<PermissionLayer> layers = List.of(
             new BlacklistLayer(),
             new SandboxLayer(),
-            ruleLayer,
-            new ModeFallbackLayer(modeSupplier));
-        return new PermissionPipeline(layers, hitlGate, projectRoot, ruleEngineRef, reloadLocalRules);
+            RuleEngineLayer.fromTiers(config.localRules(), config.projectRules(), config.userRules()));
+        return new PermissionPipeline(layers, hitlGate, modeSupplier);
     }
 
-    public RuleEngineLayer ruleEngineLayer() {
-        return ruleEngineRef.get();
+    public synchronized void resetSessionApprovals() {
+        sessionApprovals.revoke();
+        sessionApprovals = new SessionApprovals();
+    }
+
+    public synchronized void revokeSessionApprovals() {
+        sessionApprovals.revoke();
+    }
+
+    public PermissionEvaluator forSubAgent(PermissionMode mode, HitlGate gate) {
+        // Background agents keep the scope of the conversation that created them.
+        SessionApprovals approvals = sessionApprovals;
+        Object agent = new Object();
+        return (ctx, cancelFlag) -> evaluate(ctx, cancelFlag, mode, gate, agent, approvals);
     }
 
     @Override
     public PermissionOutcome evaluate(ToolCallContext ctx, AtomicBoolean cancelFlag) {
+        SessionApprovals approvals = sessionApprovals;
+        return evaluate(ctx, cancelFlag, modeSupplier.get(), hitlGate, null, approvals);
+    }
+
+    private PermissionOutcome evaluate(ToolCallContext ctx, AtomicBoolean cancelFlag, PermissionMode mode,
+                                       HitlGate gate, Object agent, SessionApprovals approvals) {
         if (ctx.parseFailed()) {
             return PermissionOutcome.deny(new PermissionDecision.Deny(
-                "PARSE",
-                "工具参数解析失败",
-                "请检查工具调用参数格式"));
+                "PARSE", "工具参数解析失败", "请检查工具调用参数格式"));
         }
 
         for (PermissionLayer layer : layers) {
-            Optional<PermissionDecision> decision = layer.evaluate(ctx);
-            if (decision.isEmpty()) {
-                continue;
+            var decision = layer.evaluate(ctx);
+            if (decision.isPresent()) {
+                return applyDecision(decision.get(), ctx, cancelFlag, mode, gate, agent, approvals);
             }
-            return switch (decision.get()) {
-                case PermissionDecision.Allow allow -> PermissionOutcome.allow();
-                case PermissionDecision.Deny deny -> PermissionOutcome.deny(deny);
-                case PermissionDecision.Ask ask -> resolveHitl(ctx, ask, cancelFlag);
-            };
         }
-        return PermissionOutcome.deny(new PermissionDecision.Deny(
-            "INTERNAL",
-            "权限管道未产出结论",
-            ""));
+        return applyDecision(ModeFallbackLayer.decisionFor(mode, ctx.category()),
+            ctx, cancelFlag, mode, gate, agent, approvals);
     }
 
-    private PermissionOutcome resolveHitl(
-        ToolCallContext ctx,
-        PermissionDecision.Ask ask,
-        AtomicBoolean cancelFlag) {
-        if (cancelFlag.get()) {
-            return PermissionOutcome.deny(new PermissionDecision.Deny("USER", "用户取消", ""));
-        }
-        HitlRequest request = new HitlRequest(ctx.friendlyName(), ctx.matchKey(), ask.triggerReason(), 0);
-        HitlChoice choice = hitlGate.awaitDecision(request, cancelFlag);
-        return switch (choice) {
-            case ALLOW_ONCE -> PermissionOutcome.allow();
-            case ALLOW_PERMANENT -> {
-                persistExactAllowRule(ctx);
-                yield PermissionOutcome.allow();
-            }
-            case DENY -> PermissionOutcome.deny(new PermissionDecision.Deny(
-                "USER",
-                "用户拒绝本次操作",
-                "请调整策略或请求用户授权"));
+    private PermissionOutcome applyDecision(
+        PermissionDecision decision, ToolCallContext ctx, AtomicBoolean cancelFlag, PermissionMode mode,
+        HitlGate gate, Object agent, SessionApprovals approvals) {
+        return switch (decision) {
+            case PermissionDecision.Allow allow -> PermissionOutcome.allow();
+            case PermissionDecision.Deny deny -> PermissionOutcome.deny(deny);
+            case PermissionDecision.Ask ask -> approvals.resolve(ctx, ask, mode, agent, gate, cancelFlag);
         };
-    }
-
-    private void persistExactAllowRule(ToolCallContext ctx) {
-        String ruleText = ctx.friendlyName() + "(" + ctx.matchKey() + ")";
-        Path localPath = projectRoot.resolve(".lavendercode/permissions.local.yaml");
-        try {
-            LocalPermissionWriter.appendRule(localPath, ruleText, PermissionRule.Effect.ALLOW);
-            PermissionConfig reloaded = PermissionConfigLoader.load(
-                projectRoot,
-                Path.of(System.getProperty("user.home")).resolve(".lavendercode"));
-            ruleEngineRef.set(RuleEngineLayer.fromTiers(
-                reloaded.localRules(), reloaded.projectRules(), reloaded.userRules()));
-            reloadLocalRules.accept(reloaded.localRules());
-        } catch (Exception e) {
-            System.err.println("WARN: failed to persist allow rule: " + e.getMessage());
-        }
     }
 }

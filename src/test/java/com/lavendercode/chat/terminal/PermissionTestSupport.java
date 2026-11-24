@@ -10,9 +10,7 @@ final class PermissionTestSupport {
         PermissionPipeline pipeline = PermissionPipeline.create(
             PermissionConfig.empty(),
             () -> PermissionMode.BYPASS_PERMISSIONS,
-            (request, cancelFlag) -> HitlChoice.DENY,
-            projectRoot,
-            rules -> {});
+            (request, cancelFlag) -> HitlChoice.DENY);
         return new BatchingToolExecutor(fileTimeoutSec, commandTimeoutSec, pipeline, projectRoot);
     }
 }
