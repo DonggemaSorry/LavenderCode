@@ -22,6 +22,10 @@ public final class BuiltinCommandRegistrar {
         return List.of(
             def("clear",   List.of(),       "清空对话并开启新会话",     CommandKind.UI,     (ctx, args) -> { ctx.clearAndNewSession(); return null; }),
             def("compact", List.of(),       "手动压缩上下文",           CommandKind.UI,     (ctx, args) -> { ctx.triggerCompact(); return null; }),
+            def("continue", List.of(),      "继续中断任务（可加 --checked）", CommandKind.UI, (ctx, args) -> { ctx.continueTask(args); return null; }),
+            def("diff", List.of(),          "查看最近任务的文件变更", CommandKind.UI, (ctx, args) -> { ctx.showTaskChanges("diff", args); return null; }),
+            def("export-patch", List.of(),  "导出最近任务的 Git 补丁", CommandKind.UI, (ctx, args) -> { ctx.showTaskChanges("export-patch", args); return null; }),
+            def("undo", List.of(),          "撤销最近任务记录的文件变更", CommandKind.UI, (ctx, args) -> { ctx.showTaskChanges("undo", args); return null; }),
             def("do",      List.of(),       "退出计划模式并开始执行",    CommandKind.PROMPT, (ctx, args) -> { ctx.exitPlanToDefault(); ctx.injectUserMessage("请根据以上计划开始执行"); return null; }),
             def("exit",    List.of("quit"), "退出 LavenderCode",        CommandKind.UI,     (ctx, args) -> { ctx.shutdown(); return null; }),
             def("help",    List.of(),       "显示可用命令列表",         CommandKind.LOCAL,  (ctx, args) -> { ctx.printMessage(formatHelp()); return null; }),

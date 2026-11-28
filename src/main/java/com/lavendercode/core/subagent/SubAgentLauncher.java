@@ -64,6 +64,7 @@ public final class SubAgentLauncher {
                                              List<Message> seed, AtomicBoolean cancelFlag,
                                              java.util.concurrent.atomic.AtomicReference<List<Message>> conversationOut,
                                              com.lavendercode.core.tool.ToolContext toolContext) {
+        var runner = services.createRunner(def, toolContext);
         return () -> {
             var session = new InMemorySessionManager();
             if (seed != null && !seed.isEmpty()) {
@@ -72,7 +73,6 @@ public final class SubAgentLauncher {
             var ctx = com.lavendercode.core.team.TeammateContext.get();
             boolean teamCollab = ctx != null && !ctx.isLead();
             List<ToolDefinition> toolDefs = ToolFilter.filterDefinitions(def, fork, background, teamCollab);
-            var runner = services.createRunner(def, toolContext);
             String text = runner.runToCompletion(session, toolDefs, prompt, cancelFlag);
             if (conversationOut != null) {
                 conversationOut.set(List.copyOf(session.getHistory()));

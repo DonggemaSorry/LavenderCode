@@ -20,6 +20,7 @@ public sealed interface AgentEvent
     record Error(String message) implements AgentEvent {}
 
     enum StopReason {
-        NATURAL_COMPLETION, MAX_ITERATIONS, USER_CANCELLED, UNKNOWN_TOOLS, STREAM_ERROR
+        NATURAL_COMPLETION, MAX_ITERATIONS, USER_CANCELLED, UNKNOWN_TOOLS, STREAM_ERROR,
+        REPEATED_TOOL_FAILURE, UNCERTAIN_TOOL_EFFECT
     }
 }

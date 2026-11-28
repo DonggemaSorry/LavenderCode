@@ -17,9 +17,11 @@ public final class ModeFallbackLayer implements PermissionLayer {
 
     @Override
     public Optional<PermissionDecision> evaluate(ToolCallContext ctx) {
-        PermissionMode mode = modeSupplier.get();
-        PermissionDecision decision = MATRIX.get(mode).get(ctx.category());
-        return Optional.of(decision);
+        return Optional.of(decisionFor(modeSupplier.get(), ctx.category()));
+    }
+
+    static PermissionDecision decisionFor(PermissionMode mode, ToolCategory category) {
+        return MATRIX.get(mode).get(category);
     }
 
     private static Map<PermissionMode, Map<ToolCategory, PermissionDecision>> buildMatrix() {

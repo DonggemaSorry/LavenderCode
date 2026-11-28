@@ -65,10 +65,17 @@ final class CommandContextImpl implements CommandContext {
         }
 
         orch.deltaBuffer.forceFlush();
+        orch.resetSessionApprovals();
+        orch.resetTaskProgress();
         if (orch.sessionManager instanceof PersistingSessionManager persisting && orch.projectRoot != null) {
             persisting.suspendPersistence();
             persisting.clear();
-            try { persisting.startNewSession(orch.projectRoot); }
+            try {
+                persisting.startNewSession(orch.projectRoot);
+                if (orch.handle != null) {
+                    orch.handle.rebind(persisting.currentSessionId());
+                }
+            }
             catch (IOException e) { orch.safePut(new RenderEvent.AddSystemMessage("[创建新会话存档失败: " + e.getMessage() + "]")); }
             persisting.resumePersistence();
         } else {
@@ -116,6 +123,8 @@ final class CommandContextImpl implements CommandContext {
     }
 
     @Override public void shutdown() { orch.handleShutdown(); }
+    @Override public void continueTask(String args) { orch.continueTask(args); }
+    @Override public void showTaskChanges(String command, String args) { orch.showTaskChanges(command, args); }
     @Override public void injectUserMessage(String text) { orch.handleSendMessage(new InputEvent.SendMessage(text)); }
 
     @Override

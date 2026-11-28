@@ -114,7 +114,7 @@ public class OpenAIProvider implements LlmProvider {
 
         } catch (IOException e) {
             return new SingleEventIterator(
-                new StreamEvent.StreamError("Connection error: " + e.getMessage(), 0)
+                StreamEvent.StreamError.connectionFailure(e)
             );
         }
     }
@@ -173,7 +173,7 @@ public class OpenAIProvider implements LlmProvider {
 
         } catch (IOException e) {
             return new SingleEventIterator(
-                new StreamEvent.StreamError("Connection error: " + e.getMessage(), 0)
+                StreamEvent.StreamError.connectionFailure(e)
             );
         }
     }
@@ -315,6 +315,13 @@ public class OpenAIProvider implements LlmProvider {
 
         try {
             JsonNode node = mapper.readTree(sseData);
+            JsonNode error = node.get("error");
+            if (error != null && !error.isNull()) {
+                String message = error.isTextual() ? error.asText()
+                    : error.path("message").asText("OpenAI stream error");
+                int status = "rate_limit_exceeded".equals(error.path("code").asText()) ? 429 : 0;
+                return new StreamEvent.StreamError(message, status);
+            }
             JsonNode choices = node.get("choices");
             if (choices == null || choices.isEmpty()) {
                 // Empty choices — check for usage in the final chunk

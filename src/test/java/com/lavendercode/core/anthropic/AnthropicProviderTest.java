@@ -39,6 +39,19 @@ class AnthropicProviderTest {
     }
 
     @Test
+    void parsesOverloadErrorInEventStream() {
+        var event = provider.parseSseEvent("""
+            {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+            """);
+
+        assertThat(event).isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
+            assertThat(error.message()).isEqualTo("Overloaded");
+            assertThat(error.statusCode()).isEqualTo(529);
+            assertThat(error.isRetryable()).isTrue();
+        });
+    }
+
+    @Test
     void shouldSendCorrectRequestBody() throws Exception {
         String sseBody = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n" +
                          "data: {\"type\":\"message_stop\"}\n\n";

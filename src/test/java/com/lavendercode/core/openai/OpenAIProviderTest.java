@@ -39,6 +39,18 @@ class OpenAIProviderTest {
     }
 
     @Test
+    void parsesAnErrorWithoutChoicesAsATerminalEvent() {
+        var event = provider.parseSseEvent("""
+            {"error":{"message":"Invalid API key","code":"invalid_api_key"}}
+            """);
+
+        assertThat(event).isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
+            assertThat(error.message()).isEqualTo("Invalid API key");
+            assertThat(error.isRetryable()).isFalse();
+        });
+    }
+
+    @Test
     void shouldSendCorrectRequestBody() throws Exception {
         String sseBody =
             "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n" +

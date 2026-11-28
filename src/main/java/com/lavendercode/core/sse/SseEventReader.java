@@ -5,6 +5,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.NoSuchElementException;
 
@@ -77,7 +78,8 @@ public final class SseEventReader implements Closeable {
                 hasData = false;
             }
         } catch (IOException e) {
-            throw new RuntimeException("Failed to read SSE stream", e);
+            eof = true;
+            throw new UncheckedIOException("Failed to read SSE stream", e);
         }
     }
 

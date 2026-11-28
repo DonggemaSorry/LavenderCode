@@ -21,9 +21,9 @@ public record Theme(String name, Map<StyleCatalog, AttributedStyle> styles) {
 
     public static Theme dark() {
         Map<StyleCatalog, AttributedStyle> map = new EnumMap<>(StyleCatalog.class);
-        map.put(StyleCatalog.USER_MESSAGE,    AttributedStyle.DEFAULT.foreground(0, 255, 255));
+        map.put(StyleCatalog.USER_MESSAGE,      AttributedStyle.DEFAULT.foreground(125, 219, 229));
         map.put(StyleCatalog.ASSISTANT_MESSAGE, AttributedStyle.DEFAULT.foreground(255, 255, 255));
-        map.put(StyleCatalog.ASSISTANT_BORDER,  AttributedStyle.DEFAULT.foreground(68, 68, 255));
+        map.put(StyleCatalog.ASSISTANT_BORDER,  AttributedStyle.DEFAULT.foreground(181, 148, 220));
         map.put(StyleCatalog.SYSTEM_MESSAGE,    AttributedStyle.DEFAULT.foreground(255, 255, 0).italic());
         map.put(StyleCatalog.CODE_BLOCK,        AttributedStyle.DEFAULT.foreground(210, 210, 210).background(40, 44, 52));
         map.put(StyleCatalog.THINKING_TEXT,     AttributedStyle.DEFAULT.foreground(136, 136, 136).italic());
@@ -31,10 +31,10 @@ public record Theme(String name, Map<StyleCatalog, AttributedStyle> styles) {
         map.put(StyleCatalog.STATUS_BAR,        AttributedStyle.DEFAULT.foreground(0, 0, 0).background(0, 255, 255));
         map.put(StyleCatalog.SCROLLBAR_TRACK,   AttributedStyle.DEFAULT.foreground(85, 85, 85));
         map.put(StyleCatalog.SCROLLBAR_THUMB,   AttributedStyle.DEFAULT.foreground(255, 255, 255).bold());
-        map.put(StyleCatalog.PROMPT,            AttributedStyle.DEFAULT.foreground(0, 255, 0).bold());
+        map.put(StyleCatalog.PROMPT,            AttributedStyle.DEFAULT.foreground(181, 148, 220).bold());
         map.put(StyleCatalog.INPUT_TEXT,        AttributedStyle.DEFAULT.foreground(255, 255, 255));
-        map.put(StyleCatalog.INPUT_BG,          AttributedStyle.DEFAULT.foreground(255, 255, 255).background(60, 60, 60));
-        map.put(StyleCatalog.INPUT_BORDER,      AttributedStyle.DEFAULT.foreground(136, 136, 136));
+        map.put(StyleCatalog.INPUT_BG,          AttributedStyle.DEFAULT.foreground(255, 255, 255).background(39, 33, 48));
+        map.put(StyleCatalog.INPUT_BORDER,      AttributedStyle.DEFAULT.foreground(146, 122, 174));
         return new Theme("dark", Collections.unmodifiableMap(map));
     }
 }

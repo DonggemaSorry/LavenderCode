@@ -9,7 +9,6 @@ import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 public class GrepTool implements Tool {
     private final int maxResults;
@@ -64,65 +63,49 @@ public class GrepTool implements Tool {
             return ToolResult.error("INVALID_PARAMETER", "目录不存在·" + dir, dir.toString());
         }
 
-        String searchPattern = caseSensitive ? pattern : "(?i)" + pattern;
+        String needle = caseSensitive ? pattern : pattern.toLowerCase();
 
         try {
             PathMatcher fileMatcher = FileSystems.getDefault().getPathMatcher("glob:" + filePattern);
-            List<String> results = new ArrayList<>();
-            int totalFound = 0;
-
-            try (Stream<Path> stream = Files.walk(dir)) {
-                var it = stream.iterator();
-                while (it.hasNext()) {
-                    Path p = it.next();
-                    if (!Files.isRegularFile(p)) continue;
-                    if (p.getFileName() == null
-                        || p.getFileName().toString().startsWith(".")) continue;
-
-                    Path relative = dir.relativize(p);
-                    if (!fileMatcher.matches(p.getFileName()) && !fileMatcher.matches(relative)) continue;
-
-                    // Skip likely binary files
-                    if (isLikelyBinary(p)) continue;
-
-                    try {
-                        List<String> lines = Files.readAllLines(p);
-                        for (int i = 0; i < lines.size(); i++) {
-                            String line = lines.get(i);
-                            boolean match;
-                            if (caseSensitive) {
-                                match = line.contains(pattern);
-                            } else {
-                                match = line.toLowerCase().contains(pattern.toLowerCase());
-                            }
-                            if (match) {
-                                totalFound++;
-                                if (results.size() < maxResults) {
-                                    results.add(relative + ":" + (i + 1) + ": " + line);
-                                }
-                            }
-                        }
-                    } catch (IOException ignored) {
-                        // Skip unreadable files
-                    }
+            var matches = new SearchMatches(maxResults);
+            SearchTree.walk(dir, path -> {
+                Path name = path.getFileName();
+                if (!Files.isRegularFile(path) || name == null || name.toString().startsWith(".")) {
+                    return;
                 }
-            }
-
-            StringBuilder sb = new StringBuilder();
-            for (String r : results) {
-                sb.append(r).append("\n");
-            }
-            String content = sb.toString();
-            String summary = results.size() + " 处匹配";
-
-            if (totalFound > maxResults) {
-                return ToolResult.success(summary, content,
-                    new TruncationInfo(totalFound, results.size(), 0, maxResults));
-            }
-            return ToolResult.success(summary, content);
+                Path relative = dir.relativize(path);
+                if ((!fileMatcher.matches(name) && !fileMatcher.matches(relative)) || isLikelyBinary(path)) {
+                    return;
+                }
+                collectMatches(path, relative, needle, caseSensitive, matches);
+            });
+            return matches.toResult("处匹配");
         } catch (IOException e) {
             return ToolResult.error("TOOL_ERROR", "搜索失败", e.getMessage());
         }
+    }
+
+    private void collectMatches(Path path, Path relative, String needle, boolean caseSensitive, SearchMatches matches) {
+        List<String> preview = new ArrayList<>();
+        int previewLimit = matches.remaining();
+        int fileMatchCount = 0;
+        try (var reader = Files.newBufferedReader(path)) {
+            int lineNumber = 0;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                String searchable = caseSensitive ? line : line.toLowerCase();
+                if (searchable.contains(needle)) {
+                    fileMatchCount++;
+                    if (preview.size() < previewLimit) {
+                        preview.add(relative + ":" + lineNumber + ": " + line);
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            return; // Skip matches from unreadable files, including partially decoded files.
+        }
+        matches.addFileMatches(preview, fileMatchCount);
     }
 
     private boolean isLikelyBinary(Path path) {

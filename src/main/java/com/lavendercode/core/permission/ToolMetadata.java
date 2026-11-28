@@ -2,7 +2,9 @@ package com.lavendercode.core.permission;
 
 import com.lavendercode.core.tool.Tool;
 import com.lavendercode.core.tool.ToolCall;
+import com.lavendercode.core.tool.ToolContext;
 import com.lavendercode.core.tool.ToolRegistry;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -22,6 +24,10 @@ public final class ToolMetadata {
     private ToolMetadata() {}
 
     public static ToolCallContext from(ToolCall call, Path projectRoot) {
+        return from(call, projectRoot, ToolContext.empty().withCwd(projectRoot));
+    }
+
+    public static ToolCallContext from(ToolCall call, Path projectRoot, ToolContext toolContext) {
         String registryName = call.name();
         String friendlyName = REGISTRY_TO_FRIENDLY.getOrDefault(registryName, registryName);
         boolean parseFailed = call.parseError() != null;
@@ -29,24 +35,37 @@ public final class ToolMetadata {
         ToolCategory category = categoryFor(registryName);
         String matchKey = "";
         List<Path> sandboxPaths = new ArrayList<>();
+        Path workingDirectory = toolContext.resolvePath("");
 
         if (!parseFailed) {
-            if (REGISTRY_TO_FRIENDLY.containsKey(registryName)) {
-                switch (registryName) {
-                    case "execute_command" -> matchKey = stringParam(call.parameters(), "command");
-                    case "read_file", "write_file", "edit_file" -> {
-                        String pathStr = stringParam(call.parameters(), "path");
-                        matchKey = toProjectRelativePath(pathStr, projectRoot);
-                        sandboxPaths.add(resolvePath(pathStr, projectRoot));
+            try {
+                if (REGISTRY_TO_FRIENDLY.containsKey(registryName)) {
+                    switch (registryName) {
+                        case "execute_command" -> {
+                            matchKey = stringParam(call.parameters(), "command");
+                            Object workingDir = call.parameters().get("working_dir");
+                            if (workingDir instanceof String dir) {
+                                workingDirectory = toolContext.resolvePath(dir);
+                            } else if (workingDir != null) {
+                                parseFailed = true;
+                            }
+                        }
+                        case "read_file", "write_file", "edit_file" -> {
+                            String pathStr = stringParam(call.parameters(), "path");
+                            matchKey = toProjectRelativePath(pathStr, projectRoot);
+                            sandboxPaths.add(toolContext.resolvePath(pathStr));
+                        }
+                        case "search_file", "search_content" -> {
+                            String dir = stringParamOrDefault(call.parameters(), "directory", ".");
+                            matchKey = toProjectRelativePath(dir, projectRoot);
+                            sandboxPaths.add(toolContext.resolvePath(dir));
+                        }
+                        default -> parseFailed = true;
                     }
-                    case "search_file", "search_content" -> {
-                        String dir = stringParamOrDefault(call.parameters(), "directory", ".");
-                        matchKey = toProjectRelativePath(dir, projectRoot);
-                        sandboxPaths.add(resolvePath(dir, projectRoot));
-                    }
-                    default -> parseFailed = true;
+                } else if (!registryName.startsWith("mcp__")) {
+                    parseFailed = true;
                 }
-            } else if (!registryName.startsWith("mcp__")) {
+            } catch (InvalidPathException e) {
                 parseFailed = true;
             }
         }
@@ -59,6 +78,7 @@ public final class ToolMetadata {
             matchKey,
             List.copyOf(sandboxPaths),
             projectRoot,
+            workingDirectory,
             parseFailed);
     }
 

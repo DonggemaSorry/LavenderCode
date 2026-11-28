@@ -45,14 +45,13 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public class NetworkOrchestrator {
 
     private static final String APP_VERSION = "1.0.0";
+    private static final int MAX_AGENT_ITERATIONS = 120;
 
     final DeltaBuffer deltaBuffer;
     final BlockingQueue<RenderEvent> renderQueue;
@@ -100,6 +99,7 @@ public class NetworkOrchestrator {
     }
 
     volatile ReActLoop currentLoop;
+    private TaskProgress taskProgress;
     private volatile Thread loopThread;
     private volatile ScheduledFuture<?> timerTask;
     private volatile ResponseTimer currentTimer;
@@ -193,11 +193,8 @@ public class NetworkOrchestrator {
             Path.of(System.getProperty("user.home")).resolve(".lavendercode"));
         this.modeManager = new PermissionModeManager(permConfig.defaultMode());
         this.hitlCoordinator = new HitlCoordinator(renderQueue);
-        AtomicReference<RuleEngineLayer> ruleRef = new AtomicReference<>();
-        Consumer<List<PermissionRule>> reloadLocal = rules ->
-            ruleRef.set(RuleEngineLayer.fromTiers(rules, permConfig.projectRules(), permConfig.userRules()));
         this.permissionPipeline = PermissionPipeline.create(
-            permConfig, modeManager::getMode, hitlCoordinator, projectRoot, reloadLocal);
+            permConfig, modeManager::getMode, hitlCoordinator);
         this.batchExecutor = new BatchingToolExecutor(
             options.fileOperationTimeoutSeconds(),
             options.commandTimeoutSeconds(),
@@ -258,11 +255,8 @@ public class NetworkOrchestrator {
             Path.of(System.getProperty("user.home")).resolve(".lavendercode"));
         this.modeManager = new PermissionModeManager(permConfig.defaultMode());
         this.hitlCoordinator = new HitlCoordinator(renderQueue);
-        AtomicReference<RuleEngineLayer> ruleRef = new AtomicReference<>();
-        Consumer<List<PermissionRule>> reloadLocal = rules ->
-            ruleRef.set(RuleEngineLayer.fromTiers(rules, permConfig.projectRules(), permConfig.userRules()));
         this.permissionPipeline = PermissionPipeline.create(
-            permConfig, modeManager::getMode, hitlCoordinator, projectRoot, reloadLocal);
+            permConfig, modeManager::getMode, hitlCoordinator);
         this.batchExecutor = new BatchingToolExecutor(
             options.fileOperationTimeoutSeconds(),
             options.commandTimeoutSeconds(),
@@ -445,22 +439,25 @@ public class NetworkOrchestrator {
                     case InputEvent.SendMessage msg -> handleSendMessage(msg);
                     case InputEvent.ResumeSession resume -> handleResumeSession(resume.sessionId());
                     case InputEvent.ExecuteCommand cmd -> {
-                        if (handleCommand(cmd.rawInput())) {
-                            return;
+                        try {
+                            if (handleCommand(cmd.rawInput())) {
+                                return;
+                            }
+                        } finally {
+                            if (cmd.terminalReleased() != null) {
+                                cmd.terminalReleased().countDown();
+                            }
                         }
                     }
                     case InputEvent.CyclePermissionMode __ -> {
                         modeManager.cycleMode();
                         int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                        safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "", tokens));
+                        safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, null, tokens));
                     }
-                    case InputEvent.HitlChoice hc -> hitlCoordinator.complete(hc.choice());
+                    case InputEvent.HitlChoice hc -> hitlCoordinator.complete(hc.prompt(), hc.choice());
                     case InputEvent.CancelAgent __ -> handleCancelOrAdopt();
-                    case InputEvent.ScrollEvent se -> {
-                        RenderEvent scrollEvent = parseScrollEvent(se.command());
-                        if (scrollEvent != null) {
-                            safePut(scrollEvent);
-                        }
+                    case InputEvent.ScrollEvent __ -> {
+                        // Scroll events removed in native-scroll mode
                     }
                     case InputEvent.Shutdown __ -> {
                         handleShutdown();
@@ -470,6 +467,8 @@ public class NetworkOrchestrator {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            permissionPipeline.revokeSessionApprovals();
         }
     }
 
@@ -493,6 +492,90 @@ public class NetworkOrchestrator {
     }
 
     void handleSendMessage(InputEvent.SendMessage msg) {
+        startTask(msg.text(), null);
+    }
+
+    void continueTask(String args) {
+        if (currentLoop != null || resuming) {
+            return;
+        }
+        boolean checked = args != null && "--checked".equals(args.strip());
+        if (args != null && !args.isBlank() && !checked) {
+            safePut(new RenderEvent.AddSystemMessage("用法 · /continue [--checked]"));
+            return;
+        }
+        TaskProgress progress = taskProgress;
+        if (progress == null || progress.finished()) {
+            safePut(new RenderEvent.AddSystemMessage("[没有可继续的任务]"));
+            return;
+        }
+        if (!progress.directory().equals(taskDirectory()) || !Files.isDirectory(progress.directory())) {
+            safePut(new RenderEvent.AddSystemMessage("[请先切换到原任务工作目录] " + progress.directory()));
+            return;
+        }
+        if (!checked && !progress.unconfirmedOperations().isEmpty()) {
+            safePut(new RenderEvent.AddSystemMessage(progress.resumeNotice()));
+            return;
+        }
+        startTask(progress.continuationPrompt(), progress);
+    }
+
+    void showTaskChanges(String command, String args) {
+        String message;
+        if (!command.equals("export-patch") && args != null && !args.isBlank()) {
+            message = "用法 · /" + command;
+        } else if (taskProgress == null || taskProgress.changes() == null) {
+            message = "[没有任务变更记录]";
+        } else {
+            try {
+                message = taskChangesMessage(taskProgress, command, args);
+            } catch (IOException | java.io.UncheckedIOException | java.nio.file.InvalidPathException e) {
+                message = "[任务变更操作失败] " + e.getMessage();
+            }
+        }
+        safePut(new RenderEvent.AddSystemMessage(message));
+    }
+
+    private String taskChangesMessage(TaskProgress progress, String command, String args) throws IOException {
+        TaskChanges changes = progress.changes();
+        String problem = progress.changeProblem();
+        if (!progress.unconfirmedOperations().isEmpty()) {
+            problem = "任务包含结果待核查的操作";
+        }
+        if (command.equals("undo")) {
+            if (modeManager.getMode() == com.lavendercode.core.permission.PermissionMode.PLAN) {
+                return "[计划模式下无法撤销文件变更]";
+            }
+            if (!progress.directory().equals(taskDirectory())) {
+                return "[请先切换到原任务工作目录] " + progress.directory();
+            }
+            if (problem != null) return "[无法撤销任务变更] " + problem;
+            int count = changes.undo();
+            if (count == 0) return "[没有可撤销的任务文件变更]";
+            progress.markUndone();
+            return "[已撤销任务文件变更] " + count + " 个文件";
+        }
+        String notice = problem == null ? "" : "[任务变更记录不完整] " + problem + "\n";
+        if (command.equals("export-patch")) {
+            Path file = changes.exportPatch(args);
+            return notice + (file == null ? "[没有可导出的任务文件变更]" : "[已导出任务补丁] " + file);
+        }
+        String patch = new String(changes.patch(), java.nio.charset.StandardCharsets.UTF_8);
+        if (patch.isEmpty()) return notice + "[没有记录到任务文件变更]";
+        String visible = patch.replace("\r\n", "\n").replaceAll("[\\p{Cntrl}&&[^\\n\\t]]", "�");
+        List<String> lines = visible.lines().limit(201).toList();
+        String preview = String.join("\n", lines.subList(0, Math.min(lines.size(), 200)));
+        if (lines.size() > 200 || preview.length() > 16_000) {
+            preview = preview.substring(0, Math.min(preview.length(), 16_000)) + "\n[用 /export-patch 查看完整补丁]";
+        }
+        return notice + preview;
+    }
+
+    private Path taskDirectory() {
+        return (activeCwd != null ? activeCwd : projectRoot).toAbsolutePath().normalize();
+    }
+
+    private void startTask(String message, TaskProgress previous) {
         if (currentLoop != null || resuming) {
             return;
         }
@@ -503,7 +586,7 @@ public class NetworkOrchestrator {
                 .sessionId(handle != null ? handle.sessionId() : "")
                 .cwd(projectRoot)
                 .mode(modeManager.getMode().label())
-                .put("prompt", msg.text())
+                .put("prompt", message)
                 .build();
             var intercept = hookEngine.dispatch(HookEvent.UserPromptSubmit, payload, new AtomicBoolean(false));
             if (intercept.blocked()) {
@@ -517,8 +600,8 @@ public class NetworkOrchestrator {
 
         tokenAccumulator.reset();
         deltaBuffer.forceFlush();
-        safePut(new RenderEvent.AddUserMessage(msg.text()));
-        lastUserMessage = msg.text();
+        safePut(new RenderEvent.AddUserMessage(previous == null ? message : "/continue"));
+        lastUserMessage = previous == null ? message : previous.request();
 
         String systemPrompt = options.systemPrompt();
         if (modeManager.isCoordinatorMode()) {
@@ -530,14 +613,18 @@ public class NetworkOrchestrator {
         List<ToolDefinition> toolDefs = ToolDescriptionEnhancer.enhance(
             modeManager.getToolDefinitions(options.toolSystemEnabled()));
 
-        var toolExec = activeCwd != null
-            ? batchExecutor.withToolContext(ToolContext.empty().withCwd(activeCwd))
-            : batchExecutor;
-        var loop = new ReActLoop(provider, sessionManager, toolExec, tokenAccumulator, 10, 3, contextManager);
+        Path directory = taskDirectory();
+        var toolExec = batchExecutor.withToolContext(ToolContext.empty().withCwd(directory));
+        var loop = new ReActLoop(provider, sessionManager, toolExec, tokenAccumulator,
+            MAX_AGENT_ITERATIONS, 3, contextManager);
         loop.setConfig(config, toolDefs, stablePrompt, envInfo, modeManager);
         if (hookEngine != null) loop.setHookEngine(hookEngine);
         loop.setTaskNotificationQueue(taskNotificationQueue);
         loop.setLeadMailQueue(leadMailQueue);
+        Path sessionDirectory = handle == null ? null : handle.paths().sessionRoot();
+        var progress = previous == null ? new TaskProgress(sessionDirectory, message, directory) : previous;
+        taskProgress = progress;
+        loop.setTaskProgress(progress);
         currentLoop = loop;
 
         startTimer();
@@ -546,33 +633,44 @@ public class NetworkOrchestrator {
         loopThread = new Thread(() -> {
             sessionLock.lock();
             try {
-                loopRef.run(msg.text(), NetworkOrchestrator.this::onAgentEvent);
+                progress.begin(previous != null);
+                loopRef.run(message, event -> {
+                    onAgentEvent(event);
+                    if (event instanceof AgentEvent.Complete || event instanceof AgentEvent.Stopped
+                            || event instanceof AgentEvent.Error) {
+                        showTaskEvidence(progress);
+                    }
+                });
             } catch (Exception e) {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.getMessage()));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.getMessage()));
+                showTaskEvidence(progress);
             } finally {
                 stopTimer();
                 currentLoop = null;
                 loopThread = null;
                 sessionLock.unlock();
-                if (!timerScheduler.isShutdown()) {
-                    int finalTokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                    timerScheduler.schedule(() -> safePut(
-                        new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "", finalTokens)),
-                        1, TimeUnit.SECONDS);
-                }
             }
         }, "lavender-react-loop");
         loopThread.start();
+    }
+
+    private void showTaskEvidence(TaskProgress progress) {
+        String report = progress.report();
+        if (!report.isEmpty()) {
+            safePut(new RenderEvent.AddSystemMessage(report));
+        }
     }
 
     private void onAgentEvent(AgentEvent event) {
         switch (event) {
             case AgentEvent.RoundStart rs ->
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName,
-                    "Round " + rs.round() + " …",
+                    "第 " + rs.round() + " 轮 · 等待模型",
                     tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
             case AgentEvent.Content c ->
                 deltaBuffer.append(new DeltaBuffer.BufferedEvent(
@@ -597,30 +695,48 @@ public class NetworkOrchestrator {
             case AgentEvent.RoundEnd re -> { /* no-op */ }
             case AgentEvent.Complete c -> {
                 deltaBuffer.forceFlush();
-                stopTimer();
+                long seconds = stopTimer();
                 turnCount++;
-                if (memoryService != null) {
-                    memoryService.maybeUpdateAsync(provider, config, sessionManager.getHistory(), turnCount, lastUserMessage);
-                }
-                long seconds = currentTimer != null ? currentTimer.elapsedSeconds() : 0;
                 int finalTokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
                 safePut(new RenderEvent.StatusUpdate(
-                    modeManager.displayLabel(), modelName, "Done (" + seconds + "s)", finalTokens));
+                    modeManager.displayLabel(), modelName, "已完成 (" + seconds + "s)", finalTokens));
                 safePut(new RenderEvent.FinalizeMessage());
+                if (memoryService != null) {
+                    memoryService.maybeUpdateAsync(provider, config, sessionManager.getHistory(), turnCount,
+                        lastUserMessage, this::showMemoryUpdateFailure);
+                }
             }
             case AgentEvent.Stopped s -> {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "已停止",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
             }
             case AgentEvent.Error e -> {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.message()));
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
+                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
                 safePut(new RenderEvent.FinalizeMessage());
+                safePut(new RenderEvent.AddSystemMessage("[Error] " + e.message()));
             }
         }
+    }
+
+    private void showMemoryUpdateFailure(MemoryService.UpdateFailure failure) {
+        String notice = failure.invalidResponse() ? "记忆未更新，模型返回的格式无效。" : "记忆更新失败。";
+        Path logPath = failure.logPath();
+        if (logPath == null) {
+            notice += "日志文件无法写入。";
+        } else {
+            Path root = projectRoot.toAbsolutePath().normalize();
+            Path file = logPath.toAbsolutePath().normalize();
+            Path location = file.startsWith(root) ? root.relativize(file) : file;
+            notice += "详情见 " + location.toString().replace('\\', '/');
+        }
+        safePut(new RenderEvent.AddSystemMessage(notice));
     }
 
     private String currentMemoryIndex() {
@@ -638,9 +754,12 @@ public class NetworkOrchestrator {
         resuming = true;
         sessionLock.lock();
         try {
-            Path jsonl = projectRoot.resolve(".lavendercode/sessions")
-                .resolve(sessionId)
-                .resolve("conversation.jsonl");
+            Path sessions = projectRoot.resolve(".lavendercode/sessions").toAbsolutePath().normalize();
+            Path directory = sessions.resolve(sessionId).normalize();
+            if (!sessions.equals(directory.getParent())) {
+                throw new IOException("无效的会话目录");
+            }
+            Path jsonl = directory.resolve("conversation.jsonl");
             RestoreResult result = SessionRestorer.restore(
                 jsonl, contextManager, contextWindow(), new TokenEstimator());
 
@@ -648,19 +767,31 @@ public class NetworkOrchestrator {
             List<Message> messagesForHistory = withoutTrailingReminder(result.messages(), reminder);
 
             if (sessionManager instanceof PersistingSessionManager persisting && handle != null) {
+                var nextWriter = SessionTranscriptWriter.open(jsonl);
+                try {
+                    handle.rebind(sessionId);
+                    persisting.swapWriter(nextWriter);
+                } catch (IOException e) {
+                    try {
+                        nextWriter.close();
+                    } catch (IOException closeError) {
+                        e.addSuppressed(closeError);
+                    }
+                    throw e;
+                }
                 persisting.suspendPersistence();
                 try {
                     persisting.replaceHistory(messagesForHistory);
+                    resetSessionApprovals();
                 } finally {
                     persisting.resumePersistence();
                 }
-                handle.rebind(sessionId);
-                persisting.swapWriter(SessionTranscriptWriter.open(handle.paths().conversationJsonl()));
                 if (reminder != null) {
                     persisting.addUserMessage(reminder);
                 }
             } else {
                 sessionManager.replaceHistory(result.messages());
+                resetSessionApprovals();
             }
 
             if (hookEngine != null) {
@@ -672,6 +803,15 @@ public class NetworkOrchestrator {
             int count = sessionManager.getMessageCount();
             safePut(new RenderEvent.AddSystemMessage(
                 "[已恢复会话 " + sessionId + "，共 " + count + " 条消息" + (compacted ? "，已压缩上下文" : "") + "]"));
+            taskProgress = null;
+            try {
+                taskProgress = TaskProgress.load(directory);
+                if (taskProgress != null && !taskProgress.finished()) {
+                    safePut(new RenderEvent.AddSystemMessage(taskProgress.resumeNotice()));
+                }
+            } catch (IOException e) {
+                safePut(new RenderEvent.AddSystemMessage("[无法读取任务检查点] " + e.getMessage()));
+            }
             safePut(new RenderEvent.FinalizeMessage());
             dispatchHook(HookEvent.SessionResume, sessionPayload(HookEvent.SessionResume));
         } catch (IOException e) {
@@ -764,7 +904,16 @@ public class NetworkOrchestrator {
         }
     }
 
+    void resetSessionApprovals() {
+        permissionPipeline.resetSessionApprovals();
+    }
+
+    void resetTaskProgress() {
+        taskProgress = null;
+    }
+
     void handleShutdown() {
+        permissionPipeline.revokeSessionApprovals();
         if (leadMailWatcher != null) {
             leadMailWatcher.close();
             leadMailWatcher = null;
@@ -790,7 +939,7 @@ public class NetworkOrchestrator {
         renderQueue.drainTo(new java.util.ArrayList<>());
     }
 
-    private void startTimer() {
+    private synchronized void startTimer() {
         if (timerScheduler.isShutdown()) {
             return;
         }
@@ -798,38 +947,29 @@ public class NetworkOrchestrator {
         timer.start();
         this.currentTimer = timer;
         try {
-            this.timerTask = timerScheduler.scheduleAtFixedRate(() -> {
-                int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
-                safePut(new RenderEvent.StatusUpdate(
-                    modeManager.displayLabel(), modelName,
-                    "Imagining\u2026 (" + timer.elapsedSeconds() + "s)", tokens));
-            }, 1, 1, TimeUnit.SECONDS);
+            this.timerTask = timerScheduler.scheduleAtFixedRate(() -> publishTimerTick(timer), 1, 1, TimeUnit.SECONDS);
         } catch (RejectedExecutionException ignored) {
             // Scheduler may already be shut down during test teardown
         }
     }
 
-    private void stopTimer() {
+    private synchronized void publishTimerTick(ResponseTimer timer) {
+        if (currentTimer != timer) return;
+        int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
+        safePut(new RenderEvent.StatusUpdate(
+            modeManager.displayLabel(), modelName, "处理中 (" + timer.elapsedSeconds() + "s)", tokens));
+    }
+
+    private synchronized long stopTimer() {
         if (timerTask != null) {
             timerTask.cancel(false);
             timerTask = null;
         }
-        if (currentTimer != null) {
-            currentTimer.stop();
-            currentTimer = null;
-        }
-    }
-
-    RenderEvent parseScrollEvent(String args) {
-        return switch (args.trim().toLowerCase()) {
-            case "up"        -> new RenderEvent.ScrollDelta(-1);
-            case "down"      -> new RenderEvent.ScrollDelta(1);
-            case "page-up"   -> new RenderEvent.ScrollPageUp();
-            case "page-down" -> new RenderEvent.ScrollPageDown();
-            case "top"       -> new RenderEvent.ScrollTo(0);
-            case "bottom"    -> new RenderEvent.ScrollAutoReset();
-            default          -> null;
-        };
+        ResponseTimer timer = currentTimer;
+        currentTimer = null;
+        if (timer == null) return 0;
+        timer.stop();
+        return timer.elapsedSeconds();
     }
 
     void safePut(RenderEvent event) {

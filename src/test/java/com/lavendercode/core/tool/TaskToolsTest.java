@@ -4,6 +4,9 @@ import com.lavendercode.core.task.TaskManager;
 import com.lavendercode.core.task.TaskStatus;
 import org.junit.jupiter.api.*;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
 
 class TaskToolsTest {
@@ -48,20 +51,21 @@ class TaskToolsTest {
 
     @Test
     void taskStopRequestsCancellation() throws Exception {
-        String[] idRef = new String[1];
-        idRef[0] = mgr.launch(() -> {
-            for (int i = 0; i < 50; i++) {
-                if (mgr.get(idRef[0]).cancelFlag().get()) {
-                    return "cancelled";
-                }
-                Thread.sleep(20);
-            }
+        var releaseTask = new CountDownLatch(1);
+        var completion = new CompletableFuture<TaskStatus>();
+        mgr.subscribeDone(task -> completion.complete(task.status()));
+        String id = mgr.launch(() -> {
+            releaseTask.await();
             return "done";
         }, "stoppable");
-        TaskStopTool stopTool = new TaskStopTool(mgr);
-        ToolResult r = stopTool.execute(Map.of("task_id", idRef[0]));
-        assertThat(r.success()).isTrue();
-        Thread.sleep(300);
-        assertThat(mgr.get(idRef[0]).status()).isEqualTo(TaskStatus.CANCELLED);
+
+        try {
+            var result = new TaskStopTool(mgr).execute(Map.of("task_id", id));
+            assertThat(result.success()).isTrue();
+        } finally {
+            releaseTask.countDown();
+        }
+
+        assertThat(completion.get(5, TimeUnit.SECONDS)).isEqualTo(TaskStatus.CANCELLED);
     }
 }

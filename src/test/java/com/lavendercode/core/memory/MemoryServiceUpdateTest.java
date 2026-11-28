@@ -12,20 +12,25 @@ import com.lavendercode.core.tool.ToolDefinition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
-import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MemoryServiceUpdateTest {
 
@@ -128,27 +133,127 @@ class MemoryServiceUpdateTest {
     }
 
     @Test
-    void updateFailureIsSwallowed() {
-        MemoryService service = new MemoryService(projectRoot, userHome);
-        LlmProvider provider = new ThrowingProvider();
+    void providerFailureIsReportedAfterWritingItsRedactedLog() throws Exception {
+        MemoryService.UpdateFailure failure = requestFailure(new ThrowingProvider());
 
-        assertThatCode(() -> service.maybeUpdateAsync(
-            provider, config(), List.of(new Message(Role.USER, "remember this")), 1, "remember this"))
-            .doesNotThrowAnyException();
+        assertThat(failure.invalidResponse()).isFalse();
+        assertThat(failure.logPath()).isEqualTo(diagnosticPath());
+        assertThat(Files.readString(failure.logPath()))
+            .contains("during request", "IllegalStateException", "\tat ", "requestMemoryActions")
+            .doesNotContain("private_provider_body");
     }
 
     @Test
-    void updateFailureIsLoggedAtWarningLevel() throws Exception {
+    void applyFailureIsReportedAsAnUpdateError() throws Exception {
+        Path memory = projectRoot.resolve(".lavendercode/memory");
+        Files.createDirectories(memory.getParent());
+        Files.writeString(memory, "blocks the memory directory");
+        LlmProvider provider = responseProvider("""
+            [{"action":"create","level":"project","type":"project_knowledge","slug":"build"}]
+            """);
+
+        MemoryService.UpdateFailure failure = requestFailure(provider);
+
+        assertThat(failure.invalidResponse()).isFalse();
+        assertThat(failure.logPath()).isEqualTo(diagnosticPath());
+        assertThat(Files.readString(failure.logPath())).contains("during apply", "FileAlreadyExistsException");
+    }
+
+    @Test
+    void parseFailureIsReportedAsAnInvalidResponseAfterWritingItsLog() throws Exception {
+        MemoryService.UpdateFailure failure = requestFailure(responseProvider("[{\"type\":\"bad_type\"}]"));
+
+        assertThat(failure.invalidResponse()).isTrue();
+        assertThat(failure.logPath()).isEqualTo(diagnosticPath());
+        assertThat(Files.readString(failure.logPath()))
+            .contains("during parse", "InvalidFormatException at JSON line 1, column ", "MemoryService.parseActions")
+            .doesNotContain("bad_type");
+    }
+
+    @Test
+    void truncatedResponseIsReportedWithoutWritingMemories() throws Exception {
+        MemoryService.UpdateFailure failure = requestFailure(responseProvider("[{\"type\":\"project_knowledge\""));
+
+        assertThat(failure.invalidResponse()).isTrue();
+        assertThat(failure.logPath()).isEqualTo(diagnosticPath());
+        assertThat(projectRoot.resolve(".lavendercode/memory")).doesNotExist();
+    }
+
+    @Test
+    void emptyOrNonArrayOutputCannotStandForNoActions() throws Exception {
         MemoryService service = new MemoryService(projectRoot, userHome);
-        LlmProvider provider = new ThrowingProvider();
+
+        assertThat(service.parseActions("[]")).isEmpty();
+        assertThatThrownBy(() -> service.parseActions("")).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> service.parseActions("No memories to update")).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void rejectsNumericMemoryTypesAndTrailingArrays() {
+        MemoryService service = new MemoryService(projectRoot, userHome);
+
+        assertThatThrownBy(() -> service.parseActions("[{\"type\":0}]")).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> service.parseActions("[] []")).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void logWriteFailureStillReportsTheOriginalFailureWithoutAPath() throws Exception {
+        Path logDirectory = diagnosticPath().getParent();
+        Files.createDirectories(logDirectory.getParent());
+        Files.writeString(logDirectory, "blocks the log directory");
+
+        MemoryService.UpdateFailure failure = requestFailure(responseProvider("[{\"type\":\"bad_type\"}]"));
+
+        assertThat(failure.invalidResponse()).isTrue();
+        assertThat(failure.logPath()).isNull();
+    }
+
+    @Test
+    void waitsForAnotherJvmHoldingTheDiagnosticFileLock() throws Exception {
+        Path log = diagnosticPath();
+        Files.createDirectories(log.getParent());
+        Path ready = projectRoot.resolve("log-lock-ready");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String testClasses = Path.of(LogLockHolder.class.getProtectionDomain()
+            .getCodeSource().getLocation().toURI()).toString();
+        Process holder = new ProcessBuilder(java, "-cp", testClasses, LogLockHolder.class.getName(),
+            log.toString(), ready.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            awaitFile(ready);
+            var provider = new ThrowingProvider();
+            var notices = new LinkedBlockingQueue<MemoryService.UpdateFailure>();
+            new MemoryService(projectRoot, userHome).maybeUpdateAsync(
+                provider, config(), List.of(), 5, "", notices::add);
+            assertThat(provider.entered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(notices.poll(250, TimeUnit.MILLISECONDS)).isNull();
+
+            holder.getOutputStream().close();
+            assertThat(holder.waitFor(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(holder.exitValue()).isZero();
+
+            MemoryService.UpdateFailure failure = notices.poll(2, TimeUnit.SECONDS);
+            assertThat(failure).isNotNull();
+            assertThat(failure.logPath()).isEqualTo(log);
+            assertThat(Files.readString(log)).contains("IllegalStateException");
+        } finally {
+            holder.destroyForcibly();
+            holder.waitFor(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void invalidResponseIsLoggedWithoutResponseOrPromptTextAndWithoutJul() throws Exception {
+        MemoryService service = new MemoryService(projectRoot, userHome);
+        LlmProvider provider = responseProvider("""
+            [{"action":"create","level":"project","type":"private_response_value",
+              "slug":"other_response_value","content":"private_response_text"}]
+            """);
         Logger logger = Logger.getLogger(MemoryService.class.getName());
-        CountDownLatch logged = new CountDownLatch(1);
         AtomicReference<LogRecord> record = new AtomicReference<>();
         Handler handler = new Handler() {
             @Override
             public void publish(LogRecord logRecord) {
                 record.set(logRecord);
-                logged.countDown();
             }
 
             @Override
@@ -162,12 +267,13 @@ class MemoryServiceUpdateTest {
         logger.addHandler(handler);
         try {
             service.maybeUpdateAsync(
-                provider, config(), List.of(new Message(Role.USER, "remember this")), 1, "remember this");
+                provider, config(), List.of(new Message(Role.USER, "private_prompt_text")), 1, "remember this");
 
-            assertThat(logged.await(1, TimeUnit.SECONDS)).isTrue();
-            assertThat(record.get().getLevel()).isEqualTo(Level.WARNING);
-            assertThat(record.get().getMessage()).contains("boom");
-            assertThat(record.get().getThrown()).isInstanceOf(IllegalStateException.class);
+            String log = awaitDiagnostic();
+            assertThat(log).contains("InvalidFormatException", "\tat ");
+            assertThat(log).doesNotContain(
+                "private_response_value", "other_response_value", "private_response_text", "private_prompt_text");
+            assertThat(record.get()).isNull();
         } finally {
             logger.removeHandler(handler);
         }
@@ -198,12 +304,50 @@ class MemoryServiceUpdateTest {
         assertThat(elapsed).isLessThan(Duration.ofMillis(200));
         assertThat(provider.entered.await(1, TimeUnit.SECONDS)).isTrue();
         assertThat(provider.toolCount).isEqualTo(0);
-        assertThat(provider.promptContext.stablePrompt()).contains("JSON array only");
+        String types = Arrays.stream(MemoryNoteType.values()).map(Enum::name).collect(Collectors.joining("|"));
+        assertThat(provider.promptContext.stablePrompt()).contains("JSON array only", "type (" + types + ")");
 
         provider.release.countDown();
         awaitFile(userHome.resolve(".lavendercode/memory/user_preference_shell.md"));
         awaitCurrentIndex(service, "Shell");
         assertThat(service.currentIndex()).contains("Shell");
+    }
+
+    private String awaitDiagnostic() throws Exception {
+        Path path = diagnosticPath();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(path)) {
+                try {
+                    String text = Files.readString(path);
+                    if (text.contains("\tat ")) return text;
+                } catch (IOException ignored) {
+                    // A concurrent writer can briefly hold the file lock.
+                }
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Timed out waiting for a diagnostic in " + path);
+    }
+
+    private MemoryService.UpdateFailure requestFailure(LlmProvider provider) throws InterruptedException {
+        MemoryService service = new MemoryService(projectRoot, userHome);
+        var notices = new LinkedBlockingQueue<MemoryService.UpdateFailure>();
+        service.maybeUpdateAsync(provider, config(), List.of(), 5, "", notices::add);
+        MemoryService.UpdateFailure failure = notices.poll(2, TimeUnit.SECONDS);
+        assertThat(failure).isNotNull();
+        assertThat(notices.poll(100, TimeUnit.MILLISECONDS)).isNull();
+        return failure;
+    }
+
+    private Path diagnosticPath() {
+        return projectRoot.resolve(".lavendercode/logs/memory.log");
+    }
+
+    private static LlmProvider responseProvider(String text) {
+        var provider = new BlockingProvider(text);
+        provider.release.countDown();
+        return provider;
     }
 
     private static void awaitFile(Path path) throws Exception {
@@ -243,6 +387,8 @@ class MemoryServiceUpdateTest {
     }
 
     private static final class ThrowingProvider implements LlmProvider {
+        private final CountDownLatch entered = new CountDownLatch(1);
+
         @Override
         public String protocol() {
             return "openai-compatible";
@@ -250,14 +396,26 @@ class MemoryServiceUpdateTest {
 
         @Override
         public StreamEventIterator streamChat(List<Message> history, LlmConfig config) {
-            throw new IllegalStateException("boom");
+            entered.countDown();
+            throw new IllegalStateException("private_provider_body");
         }
 
         @Override
         public StreamEventIterator streamChat(List<Message> history, LlmConfig config,
                                               List<ToolDefinition> toolDefs,
                                               PromptContext promptContext) {
-            throw new IllegalStateException("boom");
+            return streamChat(history, config);
+        }
+    }
+
+    public static class LogLockHolder {
+        public static void main(String[] args) throws Exception {
+            try (FileChannel channel = FileChannel.open(Path.of(args[0]),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                var lock = channel.lock()) {
+                Files.createFile(Path.of(args[1]));
+                System.in.read();
+            }
         }
     }
 

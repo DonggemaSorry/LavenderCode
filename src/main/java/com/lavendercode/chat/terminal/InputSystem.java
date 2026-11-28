@@ -7,6 +7,8 @@ import org.jline.terminal.Terminal;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.BreakIterator;
+import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -95,11 +97,13 @@ public class InputSystem {
                     continue;
                 }
                 if (line.startsWith("/")) {
-                    inputQueue.offer(new InputEvent.ExecuteCommand(line.trim()));
+                    submitCommand(line.trim());
                 } else {
                     inputQueue.offer(new InputEvent.SendMessage(line));
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (IOException e) {
             if (!shutdown.get()) {
                 inputQueue.offer(new InputEvent.Shutdown());
@@ -115,18 +119,34 @@ public class InputSystem {
         }
     }
 
+    private void submitCommand(String command) throws InterruptedException {
+        boolean opensPicker = orchestrator != null && projectSessionsDir != null
+            && command.split("\\s+", 2)[0].equalsIgnoreCase("/resume");
+        CountDownLatch terminalReleased = opensPicker ? new CountDownLatch(1) : null;
+        inputQueue.put(new InputEvent.ExecuteCommand(command, terminalReleased));
+        if (terminalReleased != null) {
+            while (!shutdown.get() && !terminalReleased.await(100, TimeUnit.MILLISECONDS)) {
+                // The picker temporarily owns the terminal reader.
+            }
+        }
+    }
+
     private String readEditedLine() throws IOException {
         StringBuilder buffer = new StringBuilder();
+        BreakIterator characters = BreakIterator.getCharacterInstance(Locale.ROOT);
         int cursor = 0;
         publishDraft(buffer.toString(), cursor);
 
         while (true) {
+            if (shutdown.get()) {
+                // 关停时序兼容：/exit 后 requestShutdown 已置位，读循环不得继续自旋
+                return null;
+            }
             TerminalInput input = keyReader.readInput();
 
-            if (hitlCoordinator != null && hitlCoordinator.isAwaiting()) {
-                if (handleHitlInput(input)) {
-                    continue;
-                }
+            var permissionPrompt = hitlCoordinator != null ? hitlCoordinator.visiblePrompt() : null;
+            if (permissionPrompt != null && handleHitlInput(input, permissionPrompt)) {
+                continue;
             }
 
             if (completionMenu != null && completionMenu.isActive()) {
@@ -186,20 +206,31 @@ public class InputSystem {
                         publishDraft(buffer.toString(), cursor);
                     }
                 }
+                case TerminalInput.MoveCursor(var direction) -> {
+                    int next = moveCursor(buffer, cursor, direction, characters);
+                    if (next != cursor) {
+                        cursor = next;
+                        publishDraft(buffer.toString(), cursor);
+                    }
+                    continue;
+                }
+                case TerminalInput.Delete() -> {
+                    if (cursor == buffer.length()) {
+                        continue;
+                    }
+                    buffer.delete(cursor, characterBoundary(buffer, cursor, characters, false));
+                    publishDraft(buffer.toString(), cursor);
+                }
+                case TerminalInput.Ignored() -> {
+                    continue;
+                }
                 case TerminalInput.Exit() -> {
                     publishDraftSync("", 0);
                     shutdown.set(true);
                     inputQueue.offer(new InputEvent.Shutdown());
                     return null;
                 }
-                case TerminalInput.Escape() -> {
-                    if (hitlCoordinator != null && hitlCoordinator.isAwaiting()) {
-                        inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.DENY));
-                        inputQueue.offer(new InputEvent.CancelAgent());
-                    } else {
-                        inputQueue.offer(new InputEvent.CancelAgent());
-                    }
-                }
+                case TerminalInput.Escape() -> inputQueue.offer(new InputEvent.CancelAgent());
                 case TerminalInput.Character(var code) -> {
                     if (code == 4) {
                         if (buffer.isEmpty()) {
@@ -211,11 +242,6 @@ public class InputSystem {
                         continue;
                     }
                     if (code == 3) {
-                        if (hitlCoordinator != null && hitlCoordinator.isAwaiting()) {
-                            inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.DENY));
-                            inputQueue.offer(new InputEvent.CancelAgent());
-                            continue;
-                        }
                         publishDraftSync("", 0);
                         shutdown.set(true);
                         inputQueue.offer(new InputEvent.Shutdown());
@@ -223,8 +249,9 @@ public class InputSystem {
                     }
                     if (code == 127 || code == 8) {
                         if (cursor > 0) {
-                            buffer.deleteCharAt(cursor - 1);
-                            cursor--;
+                            int previous = characterBoundary(buffer, cursor, characters, true);
+                            buffer.delete(previous, cursor);
+                            cursor = previous;
                             publishDraft(buffer.toString(), cursor);
                         }
                     } else if (code >= 32) {
@@ -247,41 +274,62 @@ public class InputSystem {
         }
     }
 
-    private boolean handleHitlInput(TerminalInput input) {
+    private static int moveCursor(StringBuilder buffer, int cursor, TerminalInput.CursorDirection direction,
+                                  BreakIterator characters) {
+        return switch (direction) {
+            case LEFT -> characterBoundary(buffer, cursor, characters, true);
+            case RIGHT -> characterBoundary(buffer, cursor, characters, false);
+            case LINE_START -> buffer.lastIndexOf("\n", cursor - 1) + 1;
+            case LINE_END -> {
+                int newline = buffer.indexOf("\n", cursor);
+                yield newline >= 0 ? newline : buffer.length();
+            }
+        };
+    }
+
+    private static int characterBoundary(StringBuilder buffer, int cursor, BreakIterator characters,
+                                         boolean backwards) {
+        characters.setText(buffer.toString());
+        int boundary = backwards ? characters.preceding(cursor) : characters.following(cursor);
+        return boundary == BreakIterator.DONE ? cursor : boundary;
+    }
+
+    private boolean handleHitlInput(TerminalInput input, RenderEvent.PermissionPrompt prompt) {
+        var future = prompt.future();
         switch (input) {
             case TerminalInput.Character(var code) -> {
                 if (code == '1') {
-                    inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.ALLOW_ONCE));
+                    inputQueue.offer(new InputEvent.HitlChoice(future, HitlChoice.ALLOW_ONCE));
                     return true;
                 }
                 if (code == '2') {
-                    inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.ALLOW_PERMANENT));
+                    inputQueue.offer(new InputEvent.HitlChoice(future, HitlChoice.ALLOW_SESSION));
                     return true;
                 }
                 if (code == '3') {
-                    inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.DENY));
+                    inputQueue.offer(new InputEvent.HitlChoice(future, HitlChoice.DENY));
                     return true;
                 }
                 if (code == 3) {
-                    inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.DENY));
+                    inputQueue.offer(new InputEvent.HitlChoice(future, HitlChoice.DENY));
                     inputQueue.offer(new InputEvent.CancelAgent());
                     return true;
                 }
             }
             case TerminalInput.Escape() -> {
-                inputQueue.offer(new InputEvent.HitlChoice(HitlChoice.DENY));
+                inputQueue.offer(new InputEvent.HitlChoice(future, HitlChoice.DENY));
                 inputQueue.offer(new InputEvent.CancelAgent());
                 return true;
             }
             case TerminalInput.Submit() -> {
-                inputQueue.offer(new InputEvent.HitlChoice(choiceForIndex(hitlCoordinator.selectedIndex())));
+                inputQueue.offer(new InputEvent.HitlChoice(future, choiceForIndex(prompt.request().selectedIndex())));
                 return true;
             }
             case TerminalInput.Scroll(var cmd) -> {
                 if ("up".equals(cmd)) {
-                    hitlCoordinator.navigateSelection(-1);
+                    hitlCoordinator.navigateSelection(future, -1);
                 } else if ("down".equals(cmd)) {
-                    hitlCoordinator.navigateSelection(1);
+                    hitlCoordinator.navigateSelection(future, 1);
                 }
                 return true;
             }
@@ -292,7 +340,7 @@ public class InputSystem {
 
     private static HitlChoice choiceForIndex(int index) {
         return switch (index) {
-            case 1 -> HitlChoice.ALLOW_PERMANENT;
+            case 1 -> HitlChoice.ALLOW_SESSION;
             case 2 -> HitlChoice.DENY;
             default -> HitlChoice.ALLOW_ONCE;
         };

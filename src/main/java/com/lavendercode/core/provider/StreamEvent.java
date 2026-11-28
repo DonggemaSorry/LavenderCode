@@ -1,5 +1,9 @@
 package com.lavendercode.core.provider;
 
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.util.Map;
 
 public sealed interface StreamEvent
@@ -18,7 +22,24 @@ public sealed interface StreamEvent
     record ToolCallDelta(String toolCallId, String jsonFragment) implements StreamEvent {}
     record ToolCallEnd(String toolCallId, String toolName, Map<String, Object> parameters) implements StreamEvent {}
     record StreamComplete() implements StreamEvent {}
-    record StreamError(String message, int statusCode) implements StreamEvent {}
+    record StreamError(String message, int statusCode, boolean transientConnectionFailure) implements StreamEvent {
+        public StreamError(String message, int statusCode) {
+            this(message, statusCode, false);
+        }
+
+        public static StreamError connectionFailure(IOException error) {
+            boolean transientFailure = error instanceof SocketTimeoutException
+                || error instanceof SocketException || error instanceof EOFException;
+            return new StreamError("Connection error: " + error.getMessage(), 0, transientFailure);
+        }
+
+        public boolean isRetryable() {
+            return transientConnectionFailure || switch (statusCode) {
+                case 408, 429, 502, 503, 504, 529 -> true;
+                default -> false;
+            };
+        }
+    }
     record Usage(int inputTokens, int outputTokens,
                  int cacheCreationTokens, int cacheReadTokens) implements StreamEvent {
         public Usage(int inputTokens, int outputTokens) {

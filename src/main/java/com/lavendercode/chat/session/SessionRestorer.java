@@ -103,8 +103,7 @@ public final class SessionRestorer {
                 lastTimestamp = ts;
             }
         }
-        dropTrailingOrphanAssistantToolCall(messages);
-        return new ParsedTranscript(List.copyOf(messages), lastTimestamp);
+        return new ParsedTranscript(completeToolBatches(messages), lastTimestamp);
     }
 
     private static JsonNode parse(String line) {
@@ -214,16 +213,32 @@ public final class SessionRestorer {
         }
     }
 
-    private static void dropTrailingOrphanAssistantToolCall(List<Message> messages) {
-        if (messages.isEmpty()) {
-            return;
+    private static List<Message> completeToolBatches(List<Message> messages) {
+        var complete = new ArrayList<Message>(messages.size());
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            if (message.role() == Role.TOOL) {
+                continue; // Discard results without their assistant tool-call batch.
+            }
+            if (message.role() != Role.ASSISTANT || message.toolCalls() == null || message.toolCalls().isEmpty()) {
+                complete.add(message);
+                continue;
+            }
+            int end = i + 1;
+            while (end < messages.size() && messages.get(end).role() == Role.TOOL) {
+                end++;
+            }
+            var results = messages.subList(i + 1, end);
+            var expectedIds = message.toolCalls().stream().map(ToolCall::id).toList();
+            var actualIds = results.stream().map(Message::toolCallId).toList();
+            if (expectedIds.size() == actualIds.size()
+                    && new java.util.HashSet<>(expectedIds).equals(new java.util.HashSet<>(actualIds))) {
+                complete.add(message);
+                complete.addAll(results);
+            }
+            i = end - 1;
         }
-        Message last = messages.get(messages.size() - 1);
-        if (last.role() == Role.ASSISTANT
-            && last.toolCalls() != null
-            && !last.toolCalls().isEmpty()) {
-            messages.remove(messages.size() - 1);
-        }
+        return List.copyOf(complete);
     }
 
     private static String staleReminder(Instant lastTimestamp, Instant now) {

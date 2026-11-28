@@ -65,6 +65,8 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
             AtomicReference<String> agentIdRef = new AtomicReference<>();
             CountDownLatch idReady = new CountDownLatch(1);
             String oldId = current.agentId();
+            Callable<String> agentWork = SubAgentLauncher.buildWork(
+                services, def, message, true, true, hist, cancel, out, ctx);
             Callable<String> work = () -> {
                 idReady.await(10, TimeUnit.SECONDS);
                 String aid = agentIdRef.get();
@@ -75,8 +77,7 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
                     team.sanitizedName(), current.name(), aid, false));
                 IncomingMailHook.set(IncomingMailHook.forTeammate(team, aid));
                 try {
-                    return SubAgentLauncher.buildWork(
-                        services, def, message, true, true, hist, cancel, out, ctx).call();
+                    return agentWork.call();
                 } finally {
                     try {
                         team.setMemberActive(current.name(), false);

@@ -20,9 +20,7 @@ class ToolInterceptIntegrationTest {
         var pipeline = PermissionPipeline.create(
             PermissionConfig.empty(),
             () -> PermissionMode.BYPASS_PERMISSIONS,
-            (request, cancelFlag) -> HitlChoice.DENY,
-            root,
-            rules -> {});
+            (request, cancelFlag) -> HitlChoice.DENY);
         return new BatchingToolExecutor(30, 30, pipeline, root, engine);
     }
 

@@ -6,6 +6,7 @@ import okhttp3.Call;
 import okhttp3.Response;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.NoSuchElementException;
 import java.util.function.Function;
 
@@ -58,9 +59,13 @@ public final class SseStreamEventIterator implements StreamEventIterator {
     }
 
     private void advance() {
-        while (!closed && nextEvent == null && sseReader.hasNext()) {
-            String data = sseReader.next();
-            nextEvent = parser.apply(data);
+        try {
+            while (!closed && nextEvent == null && sseReader.hasNext()) {
+                String data = sseReader.next();
+                nextEvent = parser.apply(data);
+            }
+        } catch (UncheckedIOException e) {
+            nextEvent = StreamEvent.StreamError.connectionFailure(e.getCause());
         }
     }
 

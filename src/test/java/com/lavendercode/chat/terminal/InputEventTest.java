@@ -44,10 +44,10 @@ class InputEventTest {
 
         assertThat(switch (send) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
@@ -55,10 +55,10 @@ class InputEventTest {
 
         assertThat(switch (cmd) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
@@ -66,10 +66,10 @@ class InputEventTest {
 
         assertThat(switch (shutdown) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
@@ -77,10 +77,10 @@ class InputEventTest {
 
         assertThat(switch (resume) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
@@ -88,10 +88,10 @@ class InputEventTest {
 
         assertThat(switch (cancel) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
@@ -99,10 +99,10 @@ class InputEventTest {
 
         assertThat(switch (scroll) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand(var raw) -> "cmd:" + raw;
+            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var choice) -> "hitl:" + choice;
+            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
