@@ -47,5 +47,7 @@ class PersistingSessionManagerNewSessionTest {
         // New JSONL file should exist
         var newPaths = new com.lavendercode.core.context.SessionPaths(tempDir, newId);
         assertThat(Files.exists(newPaths.conversationJsonl())).isTrue();
+        assertThat(SessionCatalog.list(sessionsDir)).extracting(SessionListItem::sessionId)
+            .containsExactlyInAnyOrder(oldSessionId, newId);
     }
 }

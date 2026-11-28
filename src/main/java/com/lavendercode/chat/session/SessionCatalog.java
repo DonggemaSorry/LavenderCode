@@ -11,11 +11,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class SessionCatalog {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String CONVERSATION_FILE = "conversation.jsonl";
+    private static final Pattern CLEAR_SESSION_ID = Pattern.compile("\\d{8}-\\d{6}-[0-9a-f]{8}");
 
     private SessionCatalog() {
     }
@@ -31,7 +33,7 @@ public final class SessionCatalog {
                 String sessionId = dir.getFileName().toString();
                 Path jsonl = dir.resolve(CONVERSATION_FILE);
                 if (!Files.isDirectory(dir)
-                    || !SessionIdGenerator.isNewFormat(sessionId)
+                    || (!SessionIdGenerator.isNewFormat(sessionId) && !CLEAR_SESSION_ID.matcher(sessionId).matches())
                     || !Files.isRegularFile(jsonl)) {
                     continue;
                 }

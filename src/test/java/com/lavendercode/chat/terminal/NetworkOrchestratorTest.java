@@ -1,5 +1,6 @@
 package com.lavendercode.chat.terminal;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lavendercode.chat.session.InMemorySessionManager;
 import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.core.config.LlmConfig;
@@ -9,7 +10,10 @@ import com.lavendercode.core.permission.HitlChoice;
 import com.lavendercode.core.permission.ToolMetadata;
 import com.lavendercode.core.prompt.PromptContext;
 import com.lavendercode.core.provider.*;
+import com.lavendercode.core.tool.ReadFileTool;
 import com.lavendercode.core.tool.ToolCall;
+import com.lavendercode.core.tool.ToolRegistry;
+import com.lavendercode.core.tool.WriteFileTool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -93,6 +97,106 @@ class NetworkOrchestratorTest {
         RenderEvent event = pollUntil(RenderEvent.AddUserMessage.class);
         assertThat(event).isNotNull();
         assertThat(((RenderEvent.AddUserMessage) event).text()).isEqualTo("hello");
+    }
+
+    @Test
+    void mainAgentStopsAfterOneHundredTwentyToolRounds() throws Exception {
+        Files.writeString(projectRoot.resolve("example.txt"), "example");
+        var readTool = new ReadFileTool(10);
+        var previousTool = ToolRegistry.get(readTool.name());
+        ToolRegistry.register(readTool);
+
+        List<StreamEvent> toolRound = List.of(
+            new StreamEvent.ToolCallStart("read-example", readTool.name()),
+            new StreamEvent.ToolCallDelta("read-example", "{\"path\":\"example.txt\"}"),
+            new StreamEvent.ToolCallEnd("read-example", readTool.name(), Map.of("path", "example.txt")),
+            new StreamEvent.StreamComplete());
+        when(provider.streamChat(anyList(), any(), anyList(), any()))
+            .thenAnswer(invocation -> streamIterator(toolRound));
+
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.SendMessage("read the example"));
+
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class))
+                .isEqualTo(new RenderEvent.AddSystemMessage("[已达迭代上限]"));
+            verify(provider, times(120)).streamChat(anyList(), any(), anyList(), any());
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
+            if (previousTool == null) {
+                ToolRegistry.unregister(readTool.name());
+            } else {
+                ToolRegistry.register(previousTool);
+            }
+        }
+    }
+
+    @Test
+    void completionReportsActualFileWritesAndMissingVerification() throws Exception {
+        var tool = new WriteFileTool();
+        var previous = ToolRegistry.get(tool.name());
+        ToolRegistry.register(tool);
+        orchestrator.modeManager.cycleMode();
+        var write = streamIterator(List.of(new StreamEvent.ToolCallEnd("write", tool.name(),
+            Map.of("path", "result.txt", "content", "hello")), new StreamEvent.StreamComplete()));
+        var done = completingIterator("已完成");
+        when(provider.streamChat(anyList(), any(), anyList(), any())).thenReturn(write, done);
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.SendMessage("write a file"));
+
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class))
+                .isInstanceOfSatisfying(RenderEvent.AddSystemMessage.class, event ->
+                    assertThat(event.text()).contains("result.txt", "尚未验证"));
+            assertThat(Files.readString(projectRoot.resolve("result.txt"))).isEqualTo("hello");
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
+            if (previous == null) ToolRegistry.unregister(tool.name());
+            else ToolRegistry.register(previous);
+        }
+    }
+
+    @Test
+    void restoredTaskWithUnconfirmedOperationsRequiresExplicitInspection() throws Exception {
+        Path previous = projectRoot.resolve(".lavendercode/sessions/previous");
+        Files.createDirectories(previous);
+        Files.writeString(previous.resolve("conversation.jsonl"), "");
+        new ObjectMapper().writeValue(previous.resolve("task-progress.json").toFile(), Map.of(
+            "request", "finish the fix", "directory", projectRoot.toAbsolutePath().normalize().toString(),
+            "finished", false, "completedBatches", 1,
+            "completed", List.of("write_file result.txt · 成功"),
+            "pending", List.of("execute_command mvn test"), "uncertain", List.of(),
+            "evidence", Map.of("files", List.of("result.txt"), "checks", List.of(), "checksBeforeLastEdit", 0)));
+
+        orchestrator.handleResumeSession("previous");
+        assertThat(renderQueue).anySatisfy(event -> assertThat(event)
+            .isInstanceOfSatisfying(RenderEvent.AddSystemMessage.class, message ->
+                assertThat(message.text()).contains("finish the fix", "result.txt", "/continue --checked")));
+        verify(provider, never()).streamChat(anyList(), any(), anyList(), any());
+
+        renderQueue.clear();
+        var response = completingIterator("done");
+        when(provider.streamChat(anyList(), any(), anyList(), any())).thenReturn(response);
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.ExecuteCommand("/continue"));
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class))
+                .isInstanceOfSatisfying(RenderEvent.AddSystemMessage.class, event ->
+                    assertThat(event.text()).contains("核查", "mvn test"));
+            verify(provider, never()).streamChat(anyList(), any(), anyList(), any());
+
+            inputQueue.put(new InputEvent.ExecuteCommand("/continue --checked"));
+            assertThat(pollUntil(RenderEvent.FinalizeMessage.class)).isNotNull();
+            var checkpoint = new ObjectMapper().readTree(previous.resolve("task-progress.json").toFile());
+            assertThat(checkpoint.path("finished").asBoolean()).isTrue();
+            assertThat(sessionManager.getHistory().stream().map(Message::content))
+                .anySatisfy(content -> assertThat(content).contains("finish the fix", "result.txt", "mvn test"));
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
+        }
     }
 
     @Test
@@ -266,6 +370,10 @@ class NetworkOrchestratorTest {
             events.add(new StreamEvent.ContentDelta(chunk));
         }
         events.add(new StreamEvent.StreamComplete());
+        return streamIterator(events);
+    }
+
+    private static StreamEventIterator streamIterator(List<StreamEvent> events) {
         var iterator = events.iterator();
         return new StreamEventIterator() {
             @Override

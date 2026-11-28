@@ -107,7 +107,7 @@ public class AnthropicProvider implements LlmProvider {
 
         } catch (IOException e) {
             return new SingleEventIterator(
-                new StreamEvent.StreamError("Connection error: " + e.getMessage(), 0)
+                StreamEvent.StreamError.connectionFailure(e)
             );
         }
     }
@@ -158,7 +158,7 @@ public class AnthropicProvider implements LlmProvider {
 
         } catch (IOException e) {
             return new SingleEventIterator(
-                new StreamEvent.StreamError("Connection error: " + e.getMessage(), 0)
+                StreamEvent.StreamError.connectionFailure(e)
             );
         }
     }
@@ -313,6 +313,16 @@ public class AnthropicProvider implements LlmProvider {
             String type = node.get("type").asText();
 
             return switch (type) {
+                case "error" -> {
+                    JsonNode error = node.path("error");
+                    int status = switch (error.path("type").asText()) {
+                        case "overloaded_error" -> 529;
+                        case "rate_limit_error" -> 429;
+                        case "timeout_error" -> 504;
+                        default -> 0;
+                    };
+                    yield new StreamEvent.StreamError(error.path("message").asText("Anthropic stream error"), status);
+                }
                 case "message_start" -> {
                     JsonNode msg = node.get("message");
                     if (msg != null) {

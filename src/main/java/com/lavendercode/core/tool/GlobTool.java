@@ -5,10 +5,8 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 public class GlobTool implements Tool {
     private final int maxResults;
@@ -60,40 +58,18 @@ public class GlobTool implements Tool {
 
         try {
             PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
-            List<String> matches = new ArrayList<>();
-            int totalFound = 0;
-
-            try (Stream<Path> stream = Files.walk(dir)) {
-                var it = stream.iterator();
-                while (it.hasNext()) {
-                    Path p = it.next();
-                    // Skip hidden directories
-                    if (Files.isDirectory(p) && p.getFileName() != null
-                        && p.getFileName().toString().startsWith(".")) {
-                        continue;
-                    }
-                    Path relative = dir.relativize(p);
-                    if (matcher.matches(p.getFileName()) || matcher.matches(relative)) {
-                        totalFound++;
-                        if (matches.size() < maxResults) {
-                            matches.add(relative.toString());
-                        }
-                    }
+            var matches = new SearchMatches(maxResults);
+            SearchTree.walk(dir, path -> {
+                Path name = path.getFileName();
+                if (name == null || (Files.isDirectory(path) && name.toString().startsWith("."))) {
+                    return;
                 }
-            }
-
-            StringBuilder sb = new StringBuilder();
-            for (String m : matches) {
-                sb.append(m).append("\n");
-            }
-            String content = sb.toString();
-            String summary = matches.size() + " 个文件";
-
-            if (totalFound > maxResults) {
-                return ToolResult.success(summary, content,
-                    new TruncationInfo(totalFound, matches.size(), 0, maxResults));
-            }
-            return ToolResult.success(summary, content);
+                Path relative = dir.relativize(path);
+                if (matcher.matches(name) || matcher.matches(relative)) {
+                    matches.add(relative.toString());
+                }
+            });
+            return matches.toResult("个文件");
         } catch (IOException e) {
             return ToolResult.error("TOOL_ERROR", "搜索失败", e.getMessage());
         }

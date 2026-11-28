@@ -132,6 +132,10 @@ providers:
 | `/plan` | | 进入计划模式（仅只读工具） |
 | `/do` | | 退出计划模式并注入「按计划执行」 |
 | `/resume` | | 从历史会话恢复 |
+| `/continue` | | 继续当前会话的中断任务，核查结果待确认的操作后可使用 `/continue --checked` |
+| `/diff` | | 查看最近任务的文件变更 |
+| `/export-patch [路径]` | | 导出最近任务的 Git 补丁，省略路径时保存到会话目录 |
+| `/undo` | | 撤销最近任务记录的文件变更 |
 | `/review` | | 请求 AI 审查近期代码变更 |
 | `/session` | | 显示当前会话 ID / 存档路径 |
 | `/status` | | 模式、Token、工具数、记忆、模型等 |
@@ -242,6 +246,14 @@ mcp_servers:
 
 约每 5 轮或用户说「记住」等会触发记忆更新。用 `/memory` 查看，`/resume` 恢复历史会话（约 30 天清理）。
 
+任务结束时会显示文件工具确认的写入和可识别的直接测试命令结果。文件工具再次写入后，之前的验证会标为旧结果。Shell 脚本和外部工具造成的文件变动需要另外核对。
+
+持久化会话会在对应目录保存 `task-progress.json`。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。若检查点包含结果待确认的操作，先核查实际影响，再输入 `/continue --checked`。直接验证命令明确以非零状态退出时，Agent 可以根据失败结果继续修复。遇到超时或结果丢失等不确定情况时会暂停等待核查。
+
+Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记录的普通文件变更。用 `/export-patch my-task.patch` 导出完整补丁，然后在目标工作树根目录运行 `git apply -p2 my-task.patch`。`/undo` 恢复写入和编辑工具修改的文件，保留任务开始前的文件内容以及 Git 暂存区。相关文件后来又被修改、Git 分支或提交发生变化、或记录不完整时，撤销会被拒绝。
+
+记录覆盖 Git 已跟踪和未被忽略的普通文件，单次快照最多 64 MiB。Shell 等通用工具执行期间观察到的工作树变更可以查看和导出，由用户核对后恢复。Git 提交、暂存区操作和仓库外部副作用需要单独处理。
+
 ### 5. Hooks
 
 配置：`~/.lavendercode/hooks.yaml` 或 `.lavendercode/hooks.yaml`。
@@ -315,6 +327,16 @@ Agent 通过 `Agent` 工具委派。内置角色：`explore`、`plan`、`general
 | `.lavendercode/worktrees/` | Worktree 目录 |
 
 ---
+
+## 历史缺陷评测
+
+先用 `mvn -DskipTests package` 构建项目。在 Windows 项目根目录运行以下命令，验证三个历史版本可以复现问题、当前版本可以通过独立验收。
+
+```cmd
+java --class-path "target/classes;target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar" scripts/benchmarks/Benchmark.java --baseline
+```
+
+将 `--baseline` 换成 `--config config.yaml 2` 后，评测器会使用配置中的第一个模型，将历史源文件和缺陷描述发送到该模型端点，每个缺陷运行两次。报告保存在 `target/benchmark-results/`，包含独立验收、耗时、Token、权限请求次数和变更范围。
 
 ## 项目结构
 

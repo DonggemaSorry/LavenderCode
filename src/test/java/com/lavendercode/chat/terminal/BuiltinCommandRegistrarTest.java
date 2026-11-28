@@ -8,9 +8,9 @@ import static org.assertj.core.api.Assertions.*;
 class BuiltinCommandRegistrarTest {
 
     @Test
-    void returnsFifteenCommandDefinitions() {
+    void returnsNineteenCommandDefinitions() {
         var defs = BuiltinCommandRegistrar.builtinCommands();
-        assertThat(defs).hasSize(15);
+        assertThat(defs).hasSize(19);
     }
 
     @Test
@@ -18,7 +18,7 @@ class BuiltinCommandRegistrarTest {
         var defs = BuiltinCommandRegistrar.builtinCommands();
         var names = defs.stream().map(d -> d.metadata().name()).toList();
         assertThat(names).containsExactlyInAnyOrder(
-            "clear", "compact", "do", "exit", "help", "hooks", "memory",
+            "clear", "compact", "continue", "diff", "export-patch", "undo", "do", "exit", "help", "hooks", "memory",
             "permission", "plan", "resume", "review", "session", "status", "worktree", "team"
         );
     }
@@ -61,14 +61,14 @@ class BuiltinCommandRegistrarTest {
     }
 
     @Test
-    void uiCommandsAreClearCompactExitPlanResume() {
+    void uiCommandsIncludeTaskChangesAndSessionActions() {
         var defs = BuiltinCommandRegistrar.builtinCommands();
         var uiNames = defs.stream()
             .filter(d -> d.metadata().kind() == CommandKind.UI)
             .map(d -> d.metadata().name())
             .toList();
         assertThat(uiNames).containsExactlyInAnyOrder(
-            "clear", "compact", "exit", "plan", "resume"
+            "clear", "compact", "continue", "diff", "export-patch", "undo", "exit", "plan", "resume"
         );
     }
 
@@ -86,7 +86,7 @@ class BuiltinCommandRegistrarTest {
     void canConstructRegistryWithoutConflict() {
         var defs = BuiltinCommandRegistrar.builtinCommands();
         var registry = new CommandRegistry(defs);
-        assertThat(registry.visibleCommands()).hasSize(15);
+        assertThat(registry.visibleCommands()).hasSize(19);
     }
 
     @Test
@@ -95,9 +95,10 @@ class BuiltinCommandRegistrarTest {
         var registry = new CommandRegistry(defs);
         BuiltinCommandRegistrar.bindRegistry(registry);
         String help = BuiltinCommandRegistrar.formatHelp();
-        assertThat(help).contains("/exit", "/clear", "/help", "/compact", "/plan", "/do");
+        assertThat(help).contains("/exit", "/clear", "/help", "/compact", "/plan", "/do", "/continue");
         assertThat(help).contains("/memory", "/permission", "/resume", "/review", "/session", "/status");
         assertThat(help).contains("/worktree");
         assertThat(help).contains("/team");
+        assertThat(help).contains("/diff", "/export-patch", "/undo");
     }
 }

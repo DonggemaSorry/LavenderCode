@@ -67,6 +67,23 @@ class SessionRestorerTest {
     }
 
     @Test
+    void dropsAnIncompleteTrailingToolBatchAfterAnInterruption(@TempDir Path dir) throws Exception {
+        Path jsonl = write(dir, """
+            {"role":"user","content":"finish the fix"}
+            {"role":"assistant","tool_calls":[{"id":"a","name":"write_file","parameters":{}},{"id":"b","name":"execute_command","parameters":{}}]}
+            {"role":"tool","tool_call_id":"a","tool_results":[{"success":true,"summary":"written"}]}
+            """);
+
+        assertThat(SessionRestorer.parseMessages(jsonl)).extracting(Message::content)
+            .containsExactly("finish the fix");
+
+        Files.writeString(jsonl, "{\"role\":\"user\",\"content\":\"continue from checkpoint\"}\n",
+            java.nio.file.StandardOpenOption.APPEND);
+        assertThat(SessionRestorer.parseMessages(jsonl)).extracting(Message::content)
+            .containsExactly("finish the fix", "continue from checkpoint");
+    }
+
+    @Test
     void restoreReturnsAndAppendsStaleSessionReminder(@TempDir Path dir) throws Exception {
         Path jsonl = write(dir, """
             {"type":"message","ts":"2026-07-12T00:00:00Z","role":"user","content":"old question"}

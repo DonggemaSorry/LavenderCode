@@ -35,6 +35,10 @@ public final class SessionPicker {
                         clear(terminal);
                         return null;
                     }
+                    case TerminalInput.Exit() -> {
+                        clear(terminal);
+                        return null;
+                    }
                     case TerminalInput.Scroll(var command) -> {
                         if ("up".equals(command)) {
                             model.moveUp();

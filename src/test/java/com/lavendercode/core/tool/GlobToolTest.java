@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,6 +23,21 @@ class GlobToolTest {
         var r = tool.execute(Map.of("pattern", "*.java", "directory", dir.toString()));
         assertThat(r.success()).isTrue();
         assertThat(r.content()).contains("a.java").contains("c.java").doesNotContain("b.txt");
+    }
+
+    @Test
+    void repositorySearchSkipsGeneratedSubtreesAndHonorsExplicitDirectory() throws Exception {
+        Files.writeString(dir.resolve("Source.java"), "code");
+        for (String path : List.of("target/classes", "nested/node_modules/pkg", ".git/objects")) {
+            Files.writeString(Files.createDirectories(dir.resolve(path)).resolve("Ignored.java"), "code");
+        }
+        Files.writeString(Files.createDirectories(dir.resolve(".github")).resolve("Keep.java"), "code");
+
+        var project = tool.execute(Map.of("pattern", "*.java", "directory", dir.toString()));
+        var explicit = tool.execute(Map.of("pattern", "*.java", "directory", dir.resolve("target").toString()));
+
+        assertThat(project.content()).contains("Source.java", "Keep.java").doesNotContain("Ignored.java");
+        assertThat(explicit.content()).contains("Ignored.java");
     }
 
     @Test

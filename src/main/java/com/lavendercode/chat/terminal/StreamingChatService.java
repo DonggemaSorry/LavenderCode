@@ -44,6 +44,9 @@ public class StreamingChatService implements ChatService {
                     if (de != null) {
                         onDelta.accept(de);
                     }
+                    if (se instanceof StreamEvent.StreamError) {
+                        return;
+                    }
                 }
                 if (!ctx.isCancelled()) {
                     onDelta.accept(new DeltaEvent.Complete());
@@ -85,6 +88,9 @@ public class StreamingChatService implements ChatService {
                     DeltaEvent de = toDeltaEvent(se);
                     if (de != null) {
                         onDelta.accept(de);
+                    }
+                    if (se instanceof StreamEvent.StreamError) {
+                        return;
                     }
                 }
                 if (!ctx.isCancelled()) {

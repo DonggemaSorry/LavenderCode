@@ -46,6 +46,11 @@ public class BatchingToolExecutor {
 
     public List<ToolResult> execute(List<ToolCall> calls, java.util.function.Consumer<AgentEvent> sink,
                                      AtomicBoolean cancelFlag) {
+        return execute(calls, sink, cancelFlag, null);
+    }
+
+    List<ToolResult> execute(List<ToolCall> calls, java.util.function.Consumer<AgentEvent> sink,
+                             AtomicBoolean cancelFlag, TaskProgress progress) {
         List<ToolResult> results = new ArrayList<>();
         List<ToolCall> currentBatch = new ArrayList<>();
 
@@ -56,7 +61,14 @@ public class BatchingToolExecutor {
                     results.addAll(executeConcurrent(currentBatch, sink, cancelFlag));
                     currentBatch.clear();
                 }
-                results.add(executeOne(tc, cancelFlag));
+                ToolResult result = executeOne(tc, cancelFlag, progress);
+                results.add(result);
+                if (progress != null && progress.hasUncertainSideEffect(tc, result)) {
+                    while (results.size() < calls.size()) {
+                        results.add(ToolResult.error("SKIPPED_AFTER_UNCERTAIN", "前一项操作结果待核查，本项未执行", ""));
+                    }
+                    return results;
+                }
             } else {
                 currentBatch.add(tc);
             }
@@ -72,7 +84,7 @@ public class BatchingToolExecutor {
                                                 AtomicBoolean cancelFlag) {
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<ToolResult>> futures = batch.stream()
-                .map(tc -> executor.submit(() -> executeOne(tc, cancelFlag)))
+                .map(tc -> executor.submit(() -> executeOne(tc, cancelFlag, null)))
                 .toList();
             List<ToolResult> results = new ArrayList<>();
             for (Future<ToolResult> f : futures) {
@@ -86,7 +98,7 @@ public class BatchingToolExecutor {
         }
     }
 
-    private ToolResult executeOne(ToolCall tc, AtomicBoolean cancelFlag) {
+    private ToolResult executeOne(ToolCall tc, AtomicBoolean cancelFlag, TaskProgress progress) {
         if (cancelFlag.get()) {
             return ToolResult.cancelled(tc.name());
         }
@@ -123,10 +135,17 @@ public class BatchingToolExecutor {
 
         long timeout = "execute_command".equals(tc.name()) ? commandTimeoutSec : defaultTimeoutSec;
         try {
-            var result = CompletableFuture.supplyAsync(() -> tool.execute(toolContext, tc.parameters()))
-                .orTimeout(timeout, TimeUnit.SECONDS)
-                .exceptionally(ex -> ToolResult.error("TIMEOUT", "超时·" + tc.name(), ex.getMessage()))
-                .get();
+            boolean recording = progress != null && progress.beforeTool(tc);
+            ToolResult result = null;
+            try {
+                result = cancelFlag.get() ? ToolResult.cancelled(tc.name())
+                    : CompletableFuture.supplyAsync(() -> tool.execute(toolContext, tc.parameters()))
+                        .orTimeout(timeout, TimeUnit.SECONDS)
+                        .exceptionally(ex -> ToolResult.error("TIMEOUT", "超时·" + tc.name(), ex.getMessage()))
+                        .get();
+            } finally {
+                if (recording) progress.afterTool(result);
+            }
 
             // PostToolUse hook (fire and forget)
             if (hookEngine != null) {

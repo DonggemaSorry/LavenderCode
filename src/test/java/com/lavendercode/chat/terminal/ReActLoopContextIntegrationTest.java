@@ -69,4 +69,23 @@ class ReActLoopContextIntegrationTest {
         verify(provider, times(2)).streamChat(anyList(), any(), anyList());
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.Complete).hasSize(1);
     }
+
+    @Test
+    void doesNotOpenAnotherStreamIfCancelledDuringEmergencyCompaction() {
+        var context = mock(ContextManager.class);
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, context);
+        when(context.isPromptTooLong("prompt_too_long")).thenReturn(true);
+        when(context.runCompaction(eq(CompactTrigger.EMERGENCY), anyList())).thenAnswer(invocation -> {
+            loop.cancel();
+            return CompactResult.ok(90_000, 40_000);
+        });
+        var stream = mockIter(new StreamEvent.StreamError("prompt_too_long", 400));
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(stream)
+            .thenThrow(new AssertionError("cancelled request opened another stream"));
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).contains(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
+    }
 }

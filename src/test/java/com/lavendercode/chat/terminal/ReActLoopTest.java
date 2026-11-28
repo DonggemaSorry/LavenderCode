@@ -7,6 +7,9 @@ import com.lavendercode.core.tool.*;
 import com.lavendercode.core.permission.PermissionMode;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,6 +103,53 @@ class ReActLoopTest {
         assertThat(stopped.reason()).isEqualTo(AgentEvent.StopReason.UNKNOWN_TOOLS);
     }
 
+    @Test
+    void stopsAfterThreeIdenticalFailedToolRounds() {
+        ToolRegistry.register(new ReadFileTool(10));
+        var rounds = List.of(
+            readFileRound("c1", "missing.txt"), readFileRound("c2", "missing.txt"),
+            readFileRound("c3", "missing.txt"), mockIter(new StreamEvent.StreamComplete())).iterator();
+        when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> rounds.next());
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("read a file", events::add);
+
+        assertThat(events).filteredOn(AgentEvent.Stopped.class::isInstance)
+            .singleElement().isInstanceOfSatisfying(AgentEvent.Stopped.class, stopped -> {
+                assertThat(stopped.reason().name()).isEqualTo("REPEATED_TOOL_FAILURE");
+                assertThat(stopped.message()).contains("read_file", "missing.txt");
+            });
+        assertThat(events).filteredOn(AgentEvent.RoundStart.class::isInstance).hasSize(3);
+        assertHistoryLegal(session.getHistory());
+    }
+
+    @Test
+    void resetsFailureStreakWhenParametersChangeOrAToolSucceeds() throws Exception {
+        Files.writeString(projectRoot.resolve("exists.txt"), "example");
+        ToolRegistry.register(new ReadFileTool(10));
+        var rounds = List.of(
+            readFileRound("c1", "missing.txt"), readFileRound("c2", "missing.txt"),
+            readFileRound("c3", "other.txt"), readFileRound("c4", "other.txt"),
+            readFileRound("c5", "exists.txt"), readFileRound("c6", "other.txt"),
+            readFileRound("c7", "other.txt"), mockIter(new StreamEvent.StreamComplete())).iterator();
+        when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> rounds.next());
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("read a file", events::add);
+
+        assertThat(events).filteredOn(AgentEvent.RoundStart.class::isInstance).hasSize(8);
+        assertThat(events).hasAtLeastOneElementOfType(AgentEvent.Complete.class);
+    }
+
+    private StreamEventIterator readFileRound(String id, String path) {
+        return mockIter(new StreamEvent.ToolCallEnd(id, "read_file", Map.of("path", path)),
+            new StreamEvent.StreamComplete());
+    }
+
     // AC5: stream error recovery
     @Test
     void shouldRecoverFromStreamError_Ac5() {
@@ -109,6 +159,122 @@ class ReActLoopTest {
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.Error).hasSize(1);
+    }
+
+    @Test
+    void retriesTemporaryStreamErrorWithoutStartingANewRound() {
+        var unavailable = mockIter(new StreamEvent.ContentDelta(""),
+            new StreamEvent.StreamError("service unavailable", 503));
+        var ready = mockIter(new StreamEvent.ContentDelta("done"), new StreamEvent.StreamComplete());
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(unavailable, ready);
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).filteredOn(AgentEvent.RoundStart.class::isInstance).hasSize(1);
+        assertThat(events).contains(new AgentEvent.Content("done"), new AgentEvent.Complete());
+        assertThat(events).noneMatch(AgentEvent.Error.class::isInstance);
+        verify(unavailable).close();
+    }
+
+    @Test
+    void stopsAfterTwoRetriesOfTemporaryStreamErrors() {
+        var first = mockIter(new StreamEvent.StreamError("rate limited", 429));
+        var second = mockIter(new StreamEvent.StreamError("unavailable", 503));
+        var third = mockIter(new StreamEvent.StreamError("still unavailable", 503));
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(first, second, third)
+            .thenThrow(new AssertionError("unexpected fourth request"));
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).filteredOn(AgentEvent.Error.class::isInstance)
+            .containsExactly(new AgentEvent.Error("still unavailable"));
+    }
+
+    @Test
+    void cancellationTakesPrecedenceOverARetryableStreamError() {
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var unavailable = mockIter(new StreamEvent.StreamError("unavailable", 503));
+        doAnswer(invocation -> {
+            loop.cancel();
+            return null;
+        }).when(unavailable).close();
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(unavailable)
+            .thenThrow(new AssertionError("a cancelled request must not be retried"));
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).contains(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
+    }
+
+    @Test
+    void cancellationBeforeTheWorkerStartsPreventsAnyModelRequest() {
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var response = mockIter(new StreamEvent.StreamComplete());
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(response);
+        List<AgentEvent> events = new ArrayList<>();
+        loop.cancel();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).containsExactly(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
+        verify(provider, never()).streamChat(anyList(), any(), anyList());
+    }
+
+    @Test
+    void anUncertainExternalMutationStopsBeforeTheModelCanRepeatIt() {
+        Tool tool = mock(Tool.class);
+        when(tool.name()).thenReturn("mcp__demo__update");
+        when(tool.execute(any(ToolContext.class), anyMap()))
+            .thenReturn(ToolResult.error("MCP_ERROR", "response lost", ""));
+        ToolRegistry.register(tool);
+        var update = mockIter(new StreamEvent.ToolCallEnd("update", tool.name(), Map.of()),
+            new StreamEvent.ToolCallEnd("repeat", tool.name(), Map.of()),
+            new StreamEvent.StreamComplete());
+        var done = mockIter(new StreamEvent.StreamComplete());
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(update, done);
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var progress = new TaskProgress(null, "update it", projectRoot);
+        loop.setTaskProgress(progress);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("update it", events::add);
+
+        assertThat(events).filteredOn(AgentEvent.Stopped.class::isInstance).hasSize(1);
+        assertThat(progress.unconfirmedOperations()).containsExactly("mcp__demo__update");
+        assertThat(progress.finished()).isFalse();
+        verify(tool, times(1)).execute(any(ToolContext.class), anyMap());
+        verify(provider, times(1)).streamChat(anyList(), any(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"content", "tool_start", "tool_delta"})
+    void doesNotRetryAfterTextOrToolActivity(String eventType) {
+        StreamEvent displayed = switch (eventType) {
+            case "tool_start" -> new StreamEvent.ToolCallStart("id", "read_file");
+            case "tool_delta" -> new StreamEvent.ToolCallDelta("id", "{}");
+            default -> new StreamEvent.ContentDelta("partial");
+        };
+        var interrupted = mockIter(displayed, new StreamEvent.StreamError("unavailable", 503));
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(interrupted)
+            .thenThrow(new AssertionError("a partially displayed response must not be retried"));
+        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        List<AgentEvent> events = new ArrayList<>();
+
+        loop.run("hello", events::add);
+
+        assertThat(events).contains(new AgentEvent.Error("unavailable"));
+        assertThat(session.getHistory()).hasSize(1);
     }
 
     // AC1: multi-round until no tools

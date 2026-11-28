@@ -1,8 +1,12 @@
 package com.lavendercode.chat.terminal;
 
 import com.lavendercode.core.provider.*;
+import com.lavendercode.core.sse.SseEventReader;
+import com.lavendercode.core.sse.SseStreamEventIterator;
 import com.lavendercode.core.tool.ToolCall;
 import org.junit.jupiter.api.Test;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,5 +117,19 @@ class RoundCollectorTest {
         rc.consume(iter, new AtomicBoolean(false));
 
         verify(iter, atLeastOnce()).close();
+    }
+
+    @Test
+    void reportsSocketTimeoutDuringReadAsAStreamError() {
+        var input = new InputStream() {
+            @Override public int read() throws SocketTimeoutException {
+                throw new SocketTimeoutException("timed out");
+            }
+        };
+        var iter = new SseStreamEventIterator(new SseEventReader(input), null, null, ignored -> null);
+        var result = new RoundCollector(ignored -> {}).consume(iter, new AtomicBoolean());
+
+        assertThat(result.error()).contains("timed out");
+        assertThat(result.failure().isRetryable()).isTrue();
     }
 }

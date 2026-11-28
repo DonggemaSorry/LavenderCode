@@ -16,7 +16,8 @@ public class RoundCollector {
     private final List<ToolCall> completedCalls = new ArrayList<>();
     private int inputTokens = 0, outputTokens = 0;
     private int cacheCreationTokens = 0, cacheReadTokens = 0;
-    private String error = null;
+    private StreamEvent.StreamError failure;
+    private boolean outputEmitted;
 
     public RoundCollector(Consumer<AgentEvent> sink) {
         this.sink = sink;
@@ -30,19 +31,25 @@ public class RoundCollector {
                 switch (se) {
                     case StreamEvent.ContentDelta cd -> {
                         fullText.append(cd.text());
+                        outputEmitted |= !cd.text().isEmpty();
                         sink.accept(new AgentEvent.Content(cd.text()));
                     }
                     case StreamEvent.ToolCallStart tcs -> {
                         accumulator.start(tcs.toolCallId(), tcs.toolName());
+                        outputEmitted = true;
                         sink.accept(new AgentEvent.ToolCallStart(tcs.toolCallId(), tcs.toolName()));
                     }
-                    case StreamEvent.ToolCallDelta tcd -> accumulator.append(tcd.toolCallId(), tcd.jsonFragment());
+                    case StreamEvent.ToolCallDelta tcd -> {
+                        outputEmitted = true;
+                        accumulator.append(tcd.toolCallId(), tcd.jsonFragment());
+                    }
                     case StreamEvent.ToolCallEnd tce -> {
                         ToolCall call = accumulator.complete(tce.toolCallId());
                         if (call == null) {
                             call = new ToolCall(tce.toolCallId(), tce.toolName(), tce.parameters());
                         }
                         completedCalls.add(call);
+                        outputEmitted = true;
                         sink.accept(new AgentEvent.ToolCallEnd(call));
                     }
                     case StreamEvent.Usage u -> {
@@ -52,7 +59,7 @@ public class RoundCollector {
                         cacheReadTokens = u.cacheReadTokens();
                     }
                     case StreamEvent.StreamError err -> {
-                        error = err.message();
+                        failure = err;
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
@@ -70,6 +77,6 @@ public class RoundCollector {
     private RoundResult finish() {
         return new RoundResult(fullText.toString(), List.copyOf(completedCalls),
                                inputTokens, outputTokens,
-                               cacheCreationTokens, cacheReadTokens, error);
+                               cacheCreationTokens, cacheReadTokens, failure, outputEmitted);
     }
 }

@@ -20,6 +20,8 @@ public interface CommandContext {
     void clearAndNewSession();
     void triggerCompact();
     void openSessionList();
+    default void continueTask(String args) { printMessage("[没有可继续的任务]"); }
+    default void showTaskChanges(String command, String args) { printMessage("[没有任务变更记录]"); }
     void shutdown();
     void injectUserMessage(String text);
     String hookRules();

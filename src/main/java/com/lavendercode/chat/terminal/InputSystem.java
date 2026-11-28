@@ -97,11 +97,13 @@ public class InputSystem {
                     continue;
                 }
                 if (line.startsWith("/")) {
-                    inputQueue.offer(new InputEvent.ExecuteCommand(line.trim()));
+                    submitCommand(line.trim());
                 } else {
                     inputQueue.offer(new InputEvent.SendMessage(line));
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (IOException e) {
             if (!shutdown.get()) {
                 inputQueue.offer(new InputEvent.Shutdown());
@@ -113,6 +115,18 @@ public class InputSystem {
                 if (saved != null) {
                     terminal.setAttributes(saved);
                 }
+            }
+        }
+    }
+
+    private void submitCommand(String command) throws InterruptedException {
+        boolean opensPicker = orchestrator != null && projectSessionsDir != null
+            && command.split("\\s+", 2)[0].equalsIgnoreCase("/resume");
+        CountDownLatch terminalReleased = opensPicker ? new CountDownLatch(1) : null;
+        inputQueue.put(new InputEvent.ExecuteCommand(command, terminalReleased));
+        if (terminalReleased != null) {
+            while (!shutdown.get() && !terminalReleased.await(100, TimeUnit.MILLISECONDS)) {
+                // The picker temporarily owns the terminal reader.
             }
         }
     }

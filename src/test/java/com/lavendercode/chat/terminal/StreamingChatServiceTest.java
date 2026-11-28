@@ -5,6 +5,8 @@ import com.lavendercode.core.config.Options;
 import com.lavendercode.core.config.ProviderConfig;
 import com.lavendercode.core.provider.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -49,26 +51,39 @@ class StreamingChatServiceTest {
         assertThat(received.get(2)).isInstanceOf(DeltaEvent.Complete.class);
     }
 
-    @Test
-    void shouldConvertErrorEvent() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStreamErrorEndsTheRequestWithoutReportingCompletion(boolean withTools) throws Exception {
         LlmProvider provider = mock(LlmProvider.class);
         StreamEventIterator iterator = mock(StreamEventIterator.class);
         when(iterator.hasNext()).thenReturn(true, false);
         when(iterator.next()).thenReturn(new StreamEvent.StreamError("fail", 500));
-        when(provider.streamChat(anyList(), any())).thenReturn(iterator);
+        if (withTools) {
+            when(provider.streamChat(anyList(), any(), anyList())).thenReturn(iterator);
+        } else {
+            when(provider.streamChat(anyList(), any())).thenReturn(iterator);
+        }
 
         List<DeltaEvent> received = new ArrayList<>();
-        CountDownLatch latch = new CountDownLatch(2);
+        CountDownLatch closed = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            closed.countDown();
+            return null;
+        }).when(iterator).close();
 
         StreamingChatService service = new StreamingChatService();
-        service.submit(provider, List.of(), null, delta -> {
-            received.add(delta);
-            latch.countDown();
-        });
+        try {
+            if (withTools) {
+                service.submit(provider, List.of(), null, List.of(), received::add);
+            } else {
+                service.submit(provider, List.of(), null, received::add);
+            }
 
-        latch.await(2, TimeUnit.SECONDS);
-
-        assertThat(received.get(0)).isInstanceOf(DeltaEvent.Error.class);
+            assertThat(closed.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(received).containsExactly(new DeltaEvent.Error("fail", 500));
+        } finally {
+            service.shutdown();
+        }
     }
 
     @Test

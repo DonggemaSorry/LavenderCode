@@ -6,10 +6,13 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class InputSystemTest {
 
@@ -53,6 +56,31 @@ class InputSystemTest {
     void onlyStandaloneEscapeCancels() throws Exception {
         assertThat(readEvents("a\033[99~\033[99z\033OPb\r\033"))
             .containsExactly(new InputEvent.SendMessage("ab"), new InputEvent.CancelAgent(), new InputEvent.Shutdown());
+    }
+
+    @Test
+    void resumeHandsOffTheTerminalBeforeReadingTheNextDraft() throws Exception {
+        var inputQueue = new LinkedBlockingQueue<InputEvent>();
+        var renderQueue = new LinkedBlockingQueue<RenderEvent>();
+        var input = new ByteArrayInputStream("/resume\rselected-session\r".getBytes(StandardCharsets.UTF_8));
+        try (var terminal = new DumbTerminal("test", "dumb", input, new ByteArrayOutputStream(),
+            StandardCharsets.UTF_8)) {
+            var inputSystem = new InputSystem(terminal, inputQueue, renderQueue, new InputAreaLayout(),
+                null, mock(NetworkOrchestrator.class), Path.of("sessions"));
+            var worker = Thread.startVirtualThread(inputSystem::run);
+            try {
+                var command = (InputEvent.ExecuteCommand) inputQueue.poll(2, TimeUnit.SECONDS);
+                assertThat(command).isNotNull();
+                assertThat(command.rawInput()).isEqualTo("/resume");
+                assertThat(inputQueue.poll(900, TimeUnit.MILLISECONDS)).isNull();
+                command.terminalReleased().countDown();
+                assertThat(inputQueue.poll(2, TimeUnit.SECONDS)).isEqualTo(new InputEvent.SendMessage("selected-session"));
+            } finally {
+                inputSystem.requestShutdown();
+                worker.interrupt();
+                worker.join(2_000);
+            }
+        }
     }
 
     private static List<InputEvent> readEvents(String keys) throws Exception {

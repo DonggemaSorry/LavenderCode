@@ -13,13 +13,20 @@ import com.lavendercode.core.prompt.ReminderInjector;
 import com.lavendercode.core.provider.*;
 import com.lavendercode.core.tool.*;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 public class ReActLoop {
+    private static final int MAX_IDENTICAL_FAILED_ROUNDS = 3;
+    private static final int MAX_STREAM_RETRIES = 2;
+    private static final long STREAM_RETRY_DELAY_MS = 500;
+
     private final LlmProvider provider;
     private final SessionManager sessionManager;
     private final BatchingToolExecutor batchExecutor;
@@ -37,6 +44,11 @@ public class ReActLoop {
     private HookEngine hookEngine;
     private TaskNotificationQueue taskNotificationQueue;
     private LeadMailQueue leadMailQueue;
+    private TaskProgress taskProgress;
+
+    void setTaskProgress(TaskProgress taskProgress) {
+        this.taskProgress = taskProgress;
+    }
 
     public void setHookEngine(HookEngine hookEngine) { this.hookEngine = hookEngine; }
 
@@ -75,13 +87,23 @@ public class ReActLoop {
         this.modeManager = modeManager;
     }
 
-    public void cancel() { cancelFlag.set(true); }
+    public void cancel() {
+        synchronized (cancelFlag) {
+            cancelFlag.set(true);
+            cancelFlag.notifyAll();
+        }
+    }
 
     public void run(String userMessage, Consumer<AgentEvent> sink) {
         sessionManager.addUserMessage(userMessage);
-        cancelFlag.set(false);
+        if (cancelFlag.get()) {
+            sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
+            return;
+        }
         int iteration = 0;
         int unknownStreak = 0;
+        int failedRoundStreak = 0;
+        List<FailedToolCall> previousFailures = List.of();
 
         while (true) {
             iteration++;
@@ -113,23 +135,37 @@ public class ReActLoop {
 
             // 1. Stream collect
             boolean emergencyRetried = false;
+            int streamRetries = 0;
             RoundResult result;
             while (true) {
+                if (cancelFlag.get()) {
+                    sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
+                    return;
+                }
                 StreamEventIterator iter = (promptCtx != null)
                     ? provider.streamChat(sessionManager.getHistory(), config, toolDefs, promptCtx)
                     : provider.streamChat(sessionManager.getHistory(), config, toolDefs);
                 RoundCollector collector = new RoundCollector(sink);
                 result = collector.consume(iter, cancelFlag);
 
-                if (result.hasError() && contextManager.isPromptTooLong(result.error())) {
-                    if (!emergencyRetried) {
-                        contextManager.runCompaction(CompactTrigger.EMERGENCY, toolDefs);
-                        contextManager.resetAnchor();
-                        emergencyRetried = true;
-                        continue;
-                    }
+                if (!result.hasError() || result.outputEmitted() || cancelFlag.get()) {
+                    break;
                 }
-                break;
+                if (contextManager.isPromptTooLong(result.error())) {
+                    if (emergencyRetried) {
+                        break;
+                    }
+                    contextManager.runCompaction(CompactTrigger.EMERGENCY, toolDefs);
+                    contextManager.resetAnchor();
+                    emergencyRetried = true;
+                    continue;
+                }
+                if (!result.failure().isRetryable() || streamRetries >= MAX_STREAM_RETRIES) {
+                    break;
+                }
+                if (!waitForStreamRetry(++streamRetries)) {
+                    break;
+                }
             }
 
             // ch05: cache hit info to debug log only
@@ -138,16 +174,16 @@ public class ReActLoop {
                     + result.cacheCreationTokens() + " read=" + result.cacheReadTokens());
             }
 
-            // 2. Stream error
-            if (result.hasError()) {
-                sink.accept(new AgentEvent.Error(result.error()));
-                return; // AC5
-            }
-
-            // 3. Cancel during streaming — discard, don't write
+            // 2. Cancel during streaming — discard, don't write
             if (cancelFlag.get()) {
                 sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
                 return; // AC10
+            }
+
+            // 3. Stream error
+            if (result.hasError()) {
+                sink.accept(new AgentEvent.Error(result.error()));
+                return; // AC5
             }
 
             // 4. Token usage
@@ -158,16 +194,11 @@ public class ReActLoop {
             // 5. Natural completion
             if (result.noTools()) {
                 sessionManager.addAssistantMessage(result.fullText());
-                sink.accept(new AgentEvent.Complete());
-                if (hookEngine != null) {
-                    var stopPayload = HookPayload.builder(HookEvent.Stop)
-                        .sessionId("")
-                        .cwd(Path.of(System.getProperty("user.dir")))
-                        .mode(modeManager != null && modeManager.isPlanMode() ? "plan" : "default")
-                        .put("iter", iteration)
-                        .build();
-                    hookEngine.dispatch(HookEvent.Stop, stopPayload, cancelFlag);
+                if (taskProgress != null) {
+                    taskProgress.complete();
                 }
+                sink.accept(new AgentEvent.Complete());
+                dispatchStopHook(iteration);
                 return; // AC2
             }
 
@@ -179,7 +210,12 @@ public class ReActLoop {
             }
 
             // 7. Execute tools
-            List<ToolResult> toolResults = batchExecutor.execute(result.toolCalls(), sink, cancelFlag);
+            if (taskProgress != null) {
+                taskProgress.beforeBatch(result.toolCalls());
+            }
+            List<ToolResult> toolResults = taskProgress == null
+                ? batchExecutor.execute(result.toolCalls(), sink, cancelFlag)
+                : batchExecutor.execute(result.toolCalls(), sink, cancelFlag, taskProgress);
             for (int i = 0; i < result.toolCalls().size(); i++) {
                 ToolCall tc = result.toolCalls().get(i);
                 sink.accept(new AgentEvent.ToolResultReady(tc.id(), toolResults.get(i)));
@@ -189,6 +225,9 @@ public class ReActLoop {
 
             // 8. Atomic write to history
             sessionManager.addToolMessages(result.toolCalls(), toolResults);
+            if (taskProgress != null) {
+                taskProgress.afterBatch(result.toolCalls(), toolResults);
+            }
 
             // 9. Cancel after execution
             if (cancelFlag.get()) {
@@ -196,34 +235,42 @@ public class ReActLoop {
                 return; // AC10
             }
 
+            if (taskProgress != null && !taskProgress.unconfirmedOperations().isEmpty()) {
+                sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.UNCERTAIN_TOOL_EFFECT,
+                    "工具操作结果待核查。确认实际影响后输入 /continue --checked 继续"));
+                dispatchStopHook(iteration);
+                return;
+            }
+
             // 10. Max iterations (checked before unknown tools — system limit takes priority)
             if (iteration >= maxIterations) {
                 sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.MAX_ITERATIONS, "已达迭代上限"));
-                if (hookEngine != null) {
-                    var stopPayload = HookPayload.builder(HookEvent.Stop)
-                        .sessionId("")
-                        .cwd(Path.of(System.getProperty("user.dir")))
-                        .mode(modeManager != null && modeManager.isPlanMode() ? "plan" : "default")
-                        .put("iter", iteration)
-                        .build();
-                    hookEngine.dispatch(HookEvent.Stop, stopPayload, cancelFlag);
-                }
+                dispatchStopHook(iteration);
                 return; // AC3
             }
 
             // 11. Unknown tools stop
             if (unknownStreak >= maxUnknownRounds) {
                 sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.UNKNOWN_TOOLS, "连续请求未知工具"));
-                if (hookEngine != null) {
-                    var stopPayload = HookPayload.builder(HookEvent.Stop)
-                        .sessionId("")
-                        .cwd(Path.of(System.getProperty("user.dir")))
-                        .mode(modeManager != null && modeManager.isPlanMode() ? "plan" : "default")
-                        .put("iter", iteration)
-                        .build();
-                    hookEngine.dispatch(HookEvent.Stop, stopPayload, cancelFlag);
-                }
+                dispatchStopHook(iteration);
                 return; // AC4
+            }
+
+            List<FailedToolCall> failures = unknownStreak == 0
+                ? failedBatch(result.toolCalls(), toolResults) : List.of();
+            if (failures.isEmpty()) {
+                failedRoundStreak = 0;
+            } else {
+                failedRoundStreak = failures.equals(previousFailures) ? failedRoundStreak + 1 : 1;
+            }
+            previousFailures = failures;
+            if (failedRoundStreak >= MAX_IDENTICAL_FAILED_ROUNDS) {
+                var lastFailure = failures.getLast();
+                sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.REPEATED_TOOL_FAILURE,
+                    "同一批工具连续失败 " + failedRoundStreak + " 轮，最后一次："
+                        + lastFailure.name() + "「" + lastFailure.summary() + "」"));
+                dispatchStopHook(iteration);
+                return;
             }
 
             sink.accept(new AgentEvent.RoundEnd(iteration));
@@ -233,4 +280,51 @@ public class ReActLoop {
     private boolean allUnknown(List<ToolCall> calls) {
         return calls.stream().allMatch(tc -> ToolRegistry.get(tc.name()) == null);
     }
+
+    private boolean waitForStreamRetry(int retryNumber) {
+        long deadline = System.nanoTime()
+            + TimeUnit.MILLISECONDS.toNanos(STREAM_RETRY_DELAY_MS * retryNumber);
+        synchronized (cancelFlag) {
+            try {
+                long remaining;
+                while (!cancelFlag.get() && (remaining = deadline - System.nanoTime()) > 0) {
+                    TimeUnit.NANOSECONDS.timedWait(cancelFlag, remaining);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                cancelFlag.set(true);
+            }
+            return !cancelFlag.get();
+        }
+    }
+
+    private List<FailedToolCall> failedBatch(List<ToolCall> calls, List<ToolResult> results) {
+        if (results.stream().anyMatch(ToolResult::success)) {
+            return List.of();
+        }
+        List<FailedToolCall> failures = new ArrayList<>(results.size());
+        for (int i = 0; i < results.size(); i++) {
+            ToolCall call = calls.get(i);
+            ToolResult result = results.get(i);
+            failures.add(new FailedToolCall(call.name(), call.parameters(), call.parseError(),
+                result.errorCategory(), result.summary(), result.errorDetail()));
+        }
+        return failures;
+    }
+
+    private void dispatchStopHook(int iteration) {
+        if (hookEngine == null) {
+            return;
+        }
+        var stopPayload = HookPayload.builder(HookEvent.Stop)
+            .sessionId("")
+            .cwd(Path.of(System.getProperty("user.dir")))
+            .mode(modeManager != null && modeManager.isPlanMode() ? "plan" : "default")
+            .put("iter", iteration)
+            .build();
+        hookEngine.dispatch(HookEvent.Stop, stopPayload, cancelFlag);
+    }
+
+    private record FailedToolCall(String name, Map<String, Object> parameters, String parseError,
+                                  String category, String summary, String detail) {}
 }
