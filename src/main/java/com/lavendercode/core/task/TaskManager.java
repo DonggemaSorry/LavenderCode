@@ -93,7 +93,7 @@ public final class TaskManager {
     public String adoptRunning(String name, AtomicBoolean cancelFlag, Callable<String> continuation,
                                List<com.lavendercode.core.provider.Message> conversation,
                                java.util.concurrent.atomic.AtomicReference<List<com.lavendercode.core.provider.Message>> conversationOut) {
-        return launch(continuation, name, conversation, conversationOut);
+        return launch(continuation, name, conversation, conversationOut, cancelFlag);
     }
 
     public BackgroundTask get(String id) {

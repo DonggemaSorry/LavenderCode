@@ -38,6 +38,27 @@ class ToolFilterTest {
         assertThat(allowed).contains("Agent", "read_file", "write_file");
     }
 
+    @Test
+    void builtinReadOnlyRolesExcludeCommandsAndExternalMutations() {
+        var catalog = new AgentCatalog();
+        catalog.loadBuiltinFromClasspath();
+        for (String role : List.of("explore", "plan")) {
+            assertThat(ToolFilter.filter(catalog.resolve(role), false, false))
+                .as(role).containsOnly("read_file");
+        }
+    }
+
+    @Test
+    void explicitDenyAlsoAppliesToTeamToolsAddedToARestrictedRole() {
+        ToolRegistry.register(stub("TeamTaskList"));
+        ToolRegistry.register(stub("TeamTaskUpdate"));
+        var def = new AgentDefinition("explore", "d", List.of("read_file"), List.of("TeamTaskUpdate"),
+            "inherit", 25, null, false, "", "body", AgentCatalog.Source.BUILTIN);
+        var defs = ToolFilter.filterDefinitions(def, false, true, true);
+        assertThat(defs).extracting(ToolDefinition::name)
+            .containsExactlyInAnyOrder("TeamTaskList", "read_file");
+    }
+
     static Tool stub(String name) {
         return new Tool() {
             public String name() { return name; }

@@ -19,6 +19,9 @@ public final class TaskGetTool implements Tool {
     }
 
     @Override
+    public boolean isReadOnly() { return true; }
+
+    @Override
     public String description() {
         return "Get full status of a background task by task_id.";
     }

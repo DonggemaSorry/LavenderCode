@@ -8,6 +8,13 @@ import org.junit.jupiter.api.Test;
 
 class TeamNameTest {
     @Test
+    void rejectsDirectoryAliasesAfterSanitizing() {
+        for (String name : Set.of(".", "..", " .. ", "/../", "...")) {
+            assertThatThrownBy(() -> TeamName.sanitize(name)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void sanitizesSpacesAndSymbols() {
         assertThat(TeamName.sanitize("refactor auth")).isEqualTo("refactor-auth");
         assertThat(TeamName.sanitize("  a@b  ")).isEqualTo("a-b");

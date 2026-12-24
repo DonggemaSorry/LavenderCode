@@ -21,6 +21,9 @@ public final class TaskListTool implements Tool {
     }
 
     @Override
+    public boolean isReadOnly() { return true; }
+
+    @Override
     public String description() {
         return "List active background sub-agent tasks.";
     }

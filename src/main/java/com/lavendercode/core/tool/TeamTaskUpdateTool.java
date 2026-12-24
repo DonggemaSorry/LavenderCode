@@ -31,10 +31,10 @@ public final class TeamTaskUpdateTool extends AbstractTeamTaskTool {
                 "description", new ToolParameterSchema.PropertyDef("string", "Description", null, null),
                 "status", new ToolParameterSchema.PropertyDef("string", "Status", null, null),
                 "assignee", new ToolParameterSchema.PropertyDef("string", "Assignee", null, null),
-                "addBlocks", new ToolParameterSchema.PropertyDef("array", "Add blocks edges", null, null),
-                "addBlockedBy", new ToolParameterSchema.PropertyDef("array", "Add blockedBy edges", null, null),
-                "removeBlocks", new ToolParameterSchema.PropertyDef("array", "Remove blocks", null, null),
-                "removeBlockedBy", new ToolParameterSchema.PropertyDef("array", "Remove blockedBy", null, null),
+                "addBlocks", taskIds("Add blocks edges"),
+                "addBlockedBy", taskIds("Add blockedBy edges"),
+                "removeBlocks", taskIds("Remove blocks"),
+                "removeBlockedBy", taskIds("Remove blockedBy"),
                 "teamName", new ToolParameterSchema.PropertyDef("string", "Team name", null, null)),
             List.of("taskId"));
     }

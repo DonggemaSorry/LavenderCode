@@ -33,6 +33,8 @@ class SubAgentLoopRunnerTest {
     @AfterEach
     void cleanup() {
         ToolRegistry.clear();
+        com.lavendercode.core.team.TeammateContext.clear();
+        com.lavendercode.core.team.PlanApprovalState.clear();
     }
 
     @Test
@@ -74,6 +76,59 @@ class SubAgentLoopRunnerTest {
         String result = runner.runToCompletion(
             session, toolDefs, "Find bugs in a.txt", new AtomicBoolean(false));
         assertThat(result).isEqualTo("Done exploring.");
+    }
+
+    @Test
+    void undeclaredToolIsRejectedBeforeDispatch() {
+        var provider = new LlmProvider() {
+            public String protocol() { return "test"; }
+            public StreamEventIterator streamChat(List<Message> history, LlmConfig config) {
+                return eventIterator(new StreamEvent.ToolCallEnd("tc1", "TeamDelete", Map.of("teamName", "demo")),
+                    new StreamEvent.StreamComplete());
+            }
+        };
+        var session = new InMemorySessionManager();
+        var dispatched = new AtomicBoolean();
+        var runner = new SubAgentLoopRunner(provider, null, (calls, cancel) -> {
+            dispatched.set(true);
+            return List.of(ToolResult.success("unexpected", ""));
+        }, 1);
+        runner.runToCompletion(session, ToolRegistry.export(), "inspect", new AtomicBoolean());
+        assertThat(dispatched.get()).isFalse();
+        assertThat(session.getHistory().getLast().toolResults().getFirst().errorCategory()).isEqualTo("PERMISSION_DENIED");
+    }
+
+    @Test
+    void planRequiredTeammateCanWriteOnlyAfterApproval(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        ToolRegistry.register(new WriteFileTool());
+        ToolRegistry.register(new TeamSendMessageTool(null));
+        var round = new AtomicInteger();
+        var available = new ArrayList<List<String>>();
+        var provider = new LlmProvider() {
+            public String protocol() { return "test"; }
+            public StreamEventIterator streamChat(List<Message> history, LlmConfig config) {
+                throw new AssertionError("Expected tool definitions");
+            }
+            public StreamEventIterator streamChat(List<Message> history, LlmConfig config, List<ToolDefinition> tools) {
+                available.add(tools.stream().map(ToolDefinition::name).toList());
+                int n = round.incrementAndGet();
+                if (n == 1) com.lavendercode.core.team.PlanApprovalState.markApproved();
+                if (n > 2) return eventIterator(new StreamEvent.StreamComplete());
+                return eventIterator(new StreamEvent.ToolCallEnd("call-" + n, "write_file",
+                    Map.of("path", "step-" + n, "content", "test")), new StreamEvent.StreamComplete());
+            }
+        };
+        var role = new AgentDefinition("worker", "worker", List.of(), List.of(), "inherit", 4,
+            com.lavendercode.core.permission.PermissionMode.PLAN, false, "", "", AgentCatalog.Source.PROJECT);
+        var services = new SubAgentServices(new AgentCatalog(), provider, null, null, root);
+        com.lavendercode.core.team.TeammateContext.set(
+            new com.lavendercode.core.team.TeammateContext("team", "worker", "aid", false));
+        var session = new InMemorySessionManager();
+        services.createRunner(role).runToCompletion(session, ToolRegistry.export(), "plan", new AtomicBoolean());
+        assertThat(available.getFirst()).containsExactlyInAnyOrder("read_file", "TeamSendMessage");
+        assertThat(available.get(1)).contains("write_file");
+        assertThat(root.resolve("step-1")).doesNotExist();
+        assertThat(root.resolve("step-2")).hasContent("test");
     }
 
     private static StreamEventIterator eventIterator(StreamEvent... events) {

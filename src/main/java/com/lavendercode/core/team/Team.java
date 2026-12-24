@@ -129,7 +129,15 @@ public final class Team {
         }
     }
 
+    public void resumeMember(String memberName, String previousId, String newId) {
+        updateMember(memberName, previousId, newId, true);
+    }
+
     public void setMemberActive(String memberName, boolean active) {
+        updateMember(memberName, null, null, active);
+    }
+
+    private void updateMember(String memberName, String previousId, String newId, boolean active) {
         lock.lock();
         try {
             reloadFromDiskLocked();
@@ -137,8 +145,11 @@ public final class Team {
             for (int i = 0; i < members.size(); i++) {
                 TeammateInfo m = members.get(i);
                 if (m.name().equals(memberName)) {
+                    if (previousId != null && !previousId.equals(m.agentId())) {
+                        throw new IllegalStateException("队员身份已变更: " + memberName);
+                    }
                     members.set(i, new TeammateInfo(
-                        m.name(), m.agentId(), m.agentType(), m.model(),
+                        m.name(), newId == null ? m.agentId() : newId, m.agentType(), m.model(),
                         m.worktreePath(), m.branch(), m.backendType(), m.paneId(),
                         active, m.planModeRequired(), m.sessionDir()));
                     found = true;
@@ -146,6 +157,7 @@ public final class Team {
                 }
             }
             if (!found) {
+                if (previousId != null) throw new IllegalStateException("队员已移除: " + memberName);
                 return;
             }
             saveAtomicLocked();

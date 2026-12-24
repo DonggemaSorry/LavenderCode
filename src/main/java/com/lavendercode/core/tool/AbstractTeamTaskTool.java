@@ -10,6 +10,11 @@ import java.util.Map;
 abstract class AbstractTeamTaskTool implements Tool {
     protected final TeamManager teamManager;
 
+    protected static ToolParameterSchema.PropertyDef taskIds(String description) {
+        return new ToolParameterSchema.PropertyDef("array", description, null,
+            new ToolParameterSchema.PropertyDef("string", "Task id", null, null));
+    }
+
     protected AbstractTeamTaskTool(TeamManager teamManager) {
         this.teamManager = teamManager;
     }

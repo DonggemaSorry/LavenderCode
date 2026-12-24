@@ -14,6 +14,7 @@ public final class TeamName {
         if (s.isEmpty()) {
             throw new IllegalArgumentException("团队名净化后为空");
         }
+        if (s.endsWith(".")) throw new IllegalArgumentException("团队名不能以点号结尾");
         return s;
     }
 

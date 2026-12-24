@@ -28,7 +28,7 @@ public final class TeamTaskCreateTool extends AbstractTeamTaskTool {
                 "title", new ToolParameterSchema.PropertyDef("string", "Title", null, null),
                 "description", new ToolParameterSchema.PropertyDef("string", "Description", null, null),
                 "assignee", new ToolParameterSchema.PropertyDef("string", "Member name", null, null),
-                "blockedBy", new ToolParameterSchema.PropertyDef("array", "Blocking task ids", null, null),
+                "blockedBy", taskIds("Blocking task ids"),
                 "teamName", new ToolParameterSchema.PropertyDef("string", "Team name", null, null)),
             List.of("title"));
     }

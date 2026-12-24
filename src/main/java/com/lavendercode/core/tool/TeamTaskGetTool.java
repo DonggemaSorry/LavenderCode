@@ -17,6 +17,9 @@ public final class TeamTaskGetTool extends AbstractTeamTaskTool {
     }
 
     @Override
+    public boolean isReadOnly() { return true; }
+
+    @Override
     public String description() {
         return "Get a shared team task by id.";
     }

@@ -8,7 +8,7 @@ public final class SubAgentConstants {
     public static final List<String> CUSTOM_AGENT_DISALLOWED = List.of();
     public static final List<String> ASYNC_ALLOWED = List.of(
         "read_file", "write_file", "edit_file",
-        "search_file", "search_content", "execute_command", "install_skill");
+        "search_file", "search_content", "execute_command");
     public static final long AUTO_BACKGROUND_MS = 120_000L;
 
     private SubAgentConstants() {}

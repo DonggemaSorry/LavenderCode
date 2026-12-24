@@ -1,5 +1,7 @@
 package com.lavendercode.core.permission;
 
+import com.lavendercode.core.subagent.ToolFilter;
+import com.lavendercode.core.team.TeammateContext;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -56,6 +58,13 @@ public final class PermissionPipeline implements PermissionEvaluator {
                 "PARSE", "工具参数解析失败", "请检查工具调用参数格式"));
         }
 
+        var member = TeammateContext.get();
+        if (member != null && !member.isLead() && ToolMetadata.AGENT_TOOLS.contains(ctx.registryName())
+            && (!ToolFilter.TEAM_COLLAB_TOOLS.contains(ctx.registryName())
+                || !member.teamName().equals(ctx.matchKey()))) {
+            return PermissionOutcome.deny(new PermissionDecision.Deny(
+                "TEAM_SCOPE", "队员只能使用本团队的协作工具", "请由负责人操作"));
+        }
         for (PermissionLayer layer : layers) {
             var decision = layer.evaluate(ctx);
             if (decision.isPresent()) {

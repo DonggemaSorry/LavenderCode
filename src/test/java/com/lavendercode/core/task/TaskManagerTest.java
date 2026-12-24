@@ -1,6 +1,8 @@
 package com.lavendercode.core.task;
 
 import org.junit.jupiter.api.Test;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.*;
 
@@ -9,14 +11,19 @@ class TaskManagerTest {
     @Test
     void launchCompletesInBackground() throws Exception {
         TaskManager mgr = new TaskManager();
-        AtomicBoolean ran = new AtomicBoolean(false);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        mgr.subscribeDone(task -> finished.countDown());
         String id = mgr.launch(() -> {
-            ran.set(true);
+            release.await(5, TimeUnit.SECONDS);
             return "result text";
         }, "my-task");
-        assertThat(mgr.get(id).status()).isEqualTo(TaskStatus.RUNNING);
-        Thread.sleep(200);
-        assertThat(ran).isTrue();
+        try {
+            assertThat(mgr.get(id).status()).isEqualTo(TaskStatus.RUNNING);
+        } finally {
+            release.countDown();
+        }
+        assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(mgr.get(id).status()).isEqualTo(TaskStatus.COMPLETED);
         assertThat(mgr.get(id).result()).isEqualTo("result text");
     }
@@ -24,19 +31,38 @@ class TaskManagerTest {
     @Test
     void stopSetsCancelled() throws Exception {
         TaskManager mgr = new TaskManager();
-        String[] idRef = new String[1];
-        idRef[0] = mgr.launch(() -> {
-            for (int i = 0; i < 50; i++) {
-                if (mgr.get(idRef[0]).cancelFlag().get()) {
-                    return "stopped";
-                }
-                Thread.sleep(20);
-            }
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        mgr.subscribeDone(task -> finished.countDown());
+        String id = mgr.launch(() -> {
+            release.await(5, TimeUnit.SECONDS);
             return "done";
         }, "slow");
-        mgr.stop(idRef[0]);
-        Thread.sleep(300);
-        assertThat(mgr.get(idRef[0]).status()).isEqualTo(TaskStatus.CANCELLED);
+        mgr.stop(id);
+        release.countDown();
+        assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(mgr.get(id).status()).isEqualTo(TaskStatus.CANCELLED);
+    }
+
+    @Test
+    void stoppingAnAdoptedTaskSignalsTheOriginalExecution() throws Exception {
+        var tasks = new TaskManager();
+        var cancelled = new AtomicBoolean();
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        tasks.subscribeDone(task -> finished.countDown());
+        String id = tasks.adoptRunning("adopted", cancelled, () -> {
+            release.await(10, TimeUnit.SECONDS);
+            return "done";
+        }, null, null);
+        try {
+            tasks.stop(id);
+            assertThat(cancelled).isTrue();
+        } finally {
+            release.countDown();
+        }
+        assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(tasks.get(id).status()).isEqualTo(TaskStatus.CANCELLED);
     }
 
     @Test

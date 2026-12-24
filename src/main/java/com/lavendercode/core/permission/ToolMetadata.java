@@ -1,15 +1,18 @@
 package com.lavendercode.core.permission;
 
+import com.lavendercode.core.tool.AgentTool;
 import com.lavendercode.core.tool.Tool;
 import com.lavendercode.core.tool.ToolCall;
 import com.lavendercode.core.tool.ToolContext;
 import com.lavendercode.core.tool.ToolRegistry;
-import java.nio.file.InvalidPathException;
+import com.lavendercode.core.team.TeamName;
+import com.lavendercode.core.team.TeammateContext;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class ToolMetadata {
 
@@ -21,6 +24,12 @@ public final class ToolMetadata {
         "search_file", "Glob",
         "search_content", "Grep");
 
+    // Registration alone does not opt an arbitrary tool into the agent permission contract.
+    static final Set<String> AGENT_TOOLS = Set.of(
+        "Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage",
+        "TeamCreate", "TeamDelete", "TeamSendMessage",
+        "TeamTaskCreate", "TeamTaskGet", "TeamTaskList", "TeamTaskUpdate");
+
     private ToolMetadata() {}
 
     public static ToolCallContext from(ToolCall call, Path projectRoot) {
@@ -30,7 +39,7 @@ public final class ToolMetadata {
     public static ToolCallContext from(ToolCall call, Path projectRoot, ToolContext toolContext) {
         String registryName = call.name();
         String friendlyName = REGISTRY_TO_FRIENDLY.getOrDefault(registryName, registryName);
-        boolean parseFailed = call.parseError() != null;
+        boolean parseFailed = call.parseError() != null || call.parameters() == null;
 
         ToolCategory category = categoryFor(registryName);
         String matchKey = "";
@@ -62,10 +71,16 @@ public final class ToolMetadata {
                         }
                         default -> parseFailed = true;
                     }
+                } else if (AGENT_TOOLS.contains(registryName)) {
+                    if (validAgentInput(call)) {
+                        matchKey = agentMatchKey(call);
+                    } else {
+                        parseFailed = true;
+                    }
                 } else if (!registryName.startsWith("mcp__")) {
                     parseFailed = true;
                 }
-            } catch (InvalidPathException e) {
+            } catch (IllegalArgumentException e) {
                 parseFailed = true;
             }
         }
@@ -80,6 +95,51 @@ public final class ToolMetadata {
             projectRoot,
             workingDirectory,
             parseFailed);
+    }
+
+    private static boolean validAgentInput(ToolCall call) {
+        Tool tool = ToolRegistry.get(call.name());
+        if (tool == null) return false;
+        var schema = tool.parameters();
+        var params = call.parameters();
+        for (String required : schema.required()) {
+            if (!(params.get(required) instanceof String value) || value.isBlank()) return false;
+        }
+        for (var entry : params.entrySet()) {
+            var property = schema.properties().get(entry.getKey());
+            if (property == null) return false;
+            Object value = entry.getValue();
+            boolean valid = switch (property.type()) {
+                case "string" -> value instanceof String s &&
+                    (property.enumValues() == null || property.enumValues().contains(s));
+                case "boolean" -> value instanceof Boolean;
+                case "object" -> value instanceof Map<?, ?>;
+                // Team task dependencies are lists of non-empty IDs.
+                case "array" -> value instanceof List<?> ids &&
+                    ids.stream().allMatch(id -> id instanceof String s && !s.isBlank());
+                default -> false;
+            };
+            if (!valid) return false;
+        }
+        if (params.containsKey("teamName")) TeamName.sanitize((String) params.get("teamName"));
+        return true;
+    }
+
+    private static String agentMatchKey(ToolCall call) {
+        var params = call.parameters();
+        return switch (call.name()) {
+            case "Agent" -> ToolRegistry.get(call.name()) instanceof AgentTool tool
+                ? tool.resolvedRole(params).orElse("fork")
+                : stringParamOrDefault(params, "subagent_type", "fork").trim();
+            case "TaskList" -> "";
+            case "TaskGet", "TaskStop" -> stringParam(params, "task_id");
+            case "SendMessage" -> stringParam(params, "name");
+            default -> {
+                var member = TeammateContext.get();
+                yield TeamName.sanitize(stringParamOrDefault(params, "teamName",
+                    member == null ? "" : member.teamName()));
+            }
+        };
     }
 
     private static ToolCategory categoryFor(String registryName) {

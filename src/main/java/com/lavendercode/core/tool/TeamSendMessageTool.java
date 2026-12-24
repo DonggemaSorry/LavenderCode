@@ -79,7 +79,10 @@ public final class TeamSendMessageTool implements Tool {
                 .orElseThrow(() -> new IllegalArgumentException("团队不存在: " + teamName));
 
             String from = ctx != null ? ctx.memberName() : "lead";
-            boolean isLead = ctx == null || ctx.isLead() || "lead".equals(from);
+            boolean isLead = ctx == null || ctx.isLead();
+            if (!isLead && "lead".equalsIgnoreCase(from)) {
+                return ToolResult.error("FORBIDDEN", "队员不能使用负责人身份发送消息", "");
+            }
             String type = str(params, "type");
             if (type == null || type.isBlank()) {
                 type = "text";
@@ -110,22 +113,18 @@ public final class TeamSendMessageTool implements Tool {
                     if (m.name().equals(from)) {
                         continue;
                     }
-                    TeammateInfo target = ensureAwake(team, m, body);
                     MailMessage copy = new MailMessage(
-                        from, target.agentId(), type, summary, body, payload, ts, false);
-                    mailbox.write(target.agentId(), copy);
-                    delivered.add(target.agentId());
+                        from, m.agentId(), type, summary, body, payload, ts, false);
+                    delivered.add(deliver(team, mailbox, m, copy));
                 }
             } else {
                 TeammateInfo member = resolveMember(team, to);
                 if ("shutdown_response".equals(type) && !"lead".equals(member.name())) {
                     return ToolResult.error("VALIDATION", "shutdown_response 只能发给 Lead", "");
                 }
-                TeammateInfo target = ensureAwake(team, member, body);
                 MailMessage copy = new MailMessage(
-                    from, target.agentId(), type, summary, body, payload, ts, false);
-                mailbox.write(target.agentId(), copy);
-                delivered.add(target.agentId());
+                    from, member.agentId(), type, summary, body, payload, ts, false);
+                delivered.add(deliver(team, mailbox, member, copy));
             }
 
             Map<String, Object> result = new LinkedHashMap<>();
@@ -149,7 +148,12 @@ public final class TeamSendMessageTool implements Tool {
             .orElseThrow(() -> new IllegalArgumentException("无法解析收件人: " + to));
     }
 
-    /** 若 in-process 队员已终止则先 resume，再返回最新 roster 成员（含新 agentId）。 */
+    private String deliver(Team team, Mailbox mailbox, TeammateInfo member, MailMessage message) throws Exception {
+        // The resume handler migrates unread mail before the first model round.
+        mailbox.write(member.agentId(), message);
+        return ensureAwake(team, member, message.content()).agentId();
+    }
+
     private TeammateInfo ensureAwake(Team team, TeammateInfo member, String message) throws Exception {
         if ("lead".equals(member.name())) {
             return member;

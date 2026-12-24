@@ -35,7 +35,9 @@ final class SessionApprovals {
             return PermissionOutcome.allow();
         }
 
-        String detail = "execute_command".equals(ctx.registryName())
+        String detail = ToolMetadata.AGENT_TOOLS.contains(ctx.registryName())
+            ? ctx.matchKey() + " " + key.parameters()
+            : "execute_command".equals(ctx.registryName())
             ? ctx.matchKey() + " · 工作目录 " + workingDirectory
             : ctx.matchKey();
         HitlRequest request = new HitlRequest(ctx.friendlyName(), detail, ask.triggerReason(), 0);

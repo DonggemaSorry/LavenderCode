@@ -71,6 +71,9 @@ public class ToolRegistry {
             Map<String, Object> propDef = new LinkedHashMap<>();
             propDef.put("type", entry.getValue().type());
             propDef.put("description", entry.getValue().description());
+            if (entry.getValue().items() != null) {
+                propDef.put("items", Map.of("type", entry.getValue().items().type()));
+            }
             if (entry.getValue().enumValues() != null && !entry.getValue().enumValues().isEmpty()) {
                 propDef.put("enum", entry.getValue().enumValues());
             }
