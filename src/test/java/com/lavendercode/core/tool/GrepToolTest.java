@@ -1,6 +1,8 @@
 package com.lavendercode.core.tool;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,6 +16,19 @@ class GrepToolTest {
     Path dir;
 
     GrepTool tool = new GrepTool(200);
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void doesNotReadFilesThroughDiscoveredSymlinks() throws Exception {
+        Path root = Files.createDirectory(dir.resolve("project"));
+        Files.writeString(root.resolve("local.txt"), "needle local");
+        Path outside = Files.writeString(dir.resolve("outside.txt"), "needle outside");
+        Files.createSymbolicLink(root.resolve("link.txt"), outside);
+
+        var result = tool.execute(Map.of("pattern", "needle", "directory", root.toString()));
+        assertThat(result.success()).isTrue();
+        assertThat(result.content()).contains("needle local").doesNotContain("needle outside", "link.txt");
+    }
 
     @Test
     void searchContentMatches() throws Exception {

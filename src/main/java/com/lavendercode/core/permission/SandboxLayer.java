@@ -2,6 +2,7 @@ package com.lavendercode.core.permission;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Optional;
 
@@ -13,39 +14,29 @@ public final class SandboxLayer implements PermissionLayer {
             return Optional.empty();
         }
         Path root = ctx.projectRoot().toAbsolutePath().normalize();
-        for (Path target : ctx.sandboxPaths()) {
-            Path resolved = resolveForSandbox(target, root);
-            if (!resolved.startsWith(root)) {
-                return Optional.of(new PermissionDecision.Deny(
-                    "SANDBOX",
-                    "路径超出项目根目录: " + target,
-                    "请使用项目内路径"));
+        try {
+            Path realRoot = root.toRealPath();
+            for (Path target : ctx.sandboxPaths()) {
+                Path absolute = root.resolve(target).normalize();
+                if (!absolute.startsWith(root) || !nearestExistingPath(absolute).toRealPath().startsWith(realRoot)) {
+                    return Optional.of(new PermissionDecision.Deny(
+                        "SANDBOX",
+                        "路径超出项目根目录: " + target,
+                        "请使用项目内路径"));
+                }
             }
+        } catch (IOException | SecurityException e) {
+            return Optional.of(new PermissionDecision.Deny(
+                "SANDBOX", "无法确认文件路径位于项目内", "请检查路径、符号链接和目录访问权限"));
         }
         return Optional.empty();
     }
 
-    Path resolveForSandbox(Path target, Path projectRoot) {
-        Path absolute = target.isAbsolute() ? target : projectRoot.resolve(target);
-        absolute = absolute.toAbsolutePath().normalize();
-
-        Path candidate = absolute;
-        while (true) {
-            if (Files.exists(candidate)) {
-                if (Files.isSymbolicLink(candidate)) {
-                    try {
-                        return candidate.toRealPath().normalize();
-                    } catch (IOException e) {
-                        return candidate.normalize();
-                    }
-                }
-                return candidate.normalize();
-            }
-            Path parent = candidate.getParent();
-            if (parent == null) {
-                return absolute;
-            }
-            candidate = parent;
+    // New files can have missing parents. Stop at a dangling link so toRealPath fails closed.
+    private static Path nearestExistingPath(Path candidate) {
+        while (candidate.getParent() != null && Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            candidate = candidate.getParent();
         }
+        return candidate;
     }
 }

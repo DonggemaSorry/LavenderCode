@@ -121,6 +121,49 @@ class HookEngineImplTest {
         assertThat(result.hookName()).isEqualTo("block-tool");
     }
 
+    @Test
+    void earlyExitStillBlocksWhenHookDoesNotReadLargePayload() {
+        var event = HookEvent.UserPromptSubmit;
+        String cmd = isWindows() ? "echo stop & exit 2" : "echo stop; exit 2";
+        var engine = new HookEngineImpl(config(rule("early", event, new HookAction.Shell(cmd))));
+        var payload = HookPayload.builder(event).put("prompt", "a".repeat(512 * 1024)).build();
+
+        var result = engine.dispatch(event, payload, new AtomicBoolean());
+
+        assertThat(result.blocked()).isTrue();
+        assertThat(result.reason()).isEqualTo("stop");
+    }
+
+    @Test
+    void shellCanReadPayloadFromStdinBeforeBlocking() {
+        var event = HookEvent.PreToolUse;
+        String cmd = isWindows()
+            ? "findstr /c:fixture_marker >nul && (echo received & exit 2)"
+            : "grep -q fixture_marker && { echo received; exit 2; }";
+        var engine = new HookEngineImpl(config(rule("inspect", event, new HookAction.Shell(cmd))));
+        var payload = HookPayload.builder(event).put("tool_name", "fixture_marker").build();
+
+        var result = engine.dispatch(event, payload, new AtomicBoolean());
+
+        assertThat(result.blocked()).isTrue();
+        assertThat(result.reason()).isEqualTo("received");
+    }
+
+    @Test
+    void drainsFullOutputPipeAndUsesStderrForTheBlockReason() {
+        var event = HookEvent.PreToolUse;
+        String line = "x".repeat(256);
+        String cmd = isWindows()
+            ? "(for /L %i in (1,1,1024) do @echo " + line + ") & echo blocked >&2 & exit 2"
+            : "i=0; while [ $i -lt 1024 ]; do echo " + line + "; i=$((i+1)); done; echo blocked >&2; exit 2";
+        var engine = new HookEngineImpl(config(rule("noisy", event, new HookAction.Shell(cmd))));
+
+        var result = engine.dispatch(event, payload(event), new AtomicBoolean());
+
+        assertThat(result.blocked()).isTrue();
+        assertThat(result.reason()).isEqualTo("blocked");
+    }
+
     // ── 7. shell exit 0 allows PreToolUse ───────────────────────────────────
 
     @Test

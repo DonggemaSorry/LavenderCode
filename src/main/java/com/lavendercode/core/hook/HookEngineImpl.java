@@ -23,6 +23,9 @@ public final class HookEngineImpl implements HookEngine {
 
     private static final boolean IS_WINDOWS =
             System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    private static final int MAX_REASON_BYTES = 16 * 1024;
+    // On Java 21 blocking process pipes can pin virtual thread carriers, including on single-core hosts.
+    private static final Executor SHELL_IO = task -> Thread.ofPlatform().daemon().name("hook-io").start(task);
 
     public HookEngineImpl(HookConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -90,30 +93,61 @@ public final class HookEngineImpl implements HookEngine {
         }
         pb.redirectErrorStream(false);
 
+        byte[] input = JSON.writeValueAsBytes(payload.toMap());
+        long timeout = rule.timeout().toNanos();
         Process proc = pb.start();
-        try (var os = proc.getOutputStream()) {
-            os.write(JSON.writeValueAsBytes(payload.toMap()));
-        }
-
-        boolean done = proc.waitFor(rule.timeout().toSeconds(), TimeUnit.SECONDS);
-        if (!done) {
-            proc.destroyForcibly();
-            System.err.println("[hook " + rule.name() + "] " + event + " failed: timeout " + rule.timeout());
+        long deadline = System.nanoTime() + timeout;
+        try {
+            // A hook can exit without reading stdin, or fill either output pipe before reading it.
+            var stdout = drain(proc.getInputStream());
+            var stderr = drain(proc.getErrorStream());
+            SHELL_IO.execute(() -> {
+                try (var os = proc.getOutputStream()) {
+                    os.write(input);
+                } catch (IOException ignored) {
+                    // The exit status still determines whether the hook blocked the event.
+                }
+            });
+            if (!proc.waitFor(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                System.err.println("[hook " + rule.name() + "] " + event + " failed: timeout " + rule.timeout());
+                return null;
+            }
+            int exitCode = proc.exitValue();
+            if (exitCode == 2 && event.interceptable()) {
+                String reason = outputBefore(stderr, deadline);
+                if (reason.isEmpty()) reason = outputBefore(stdout, deadline);
+                return HookInterceptResult.blocked(rule.name(), reason.isEmpty() ? "Shell 钩子返回退出码 2" : reason);
+            }
+            if (exitCode != 0) {
+                System.err.println("[hook " + rule.name() + "] " + event + " failed: exit code " + exitCode);
+            }
             return null;
+        } finally {
+            if (proc.isAlive()) proc.destroyForcibly();
         }
+    }
 
-        int exitCode = proc.exitValue();
-        if (exitCode == 0) return null;
+    private static Future<String> drain(InputStream stream) {
+        var task = new FutureTask<>(() -> {
+            try (stream) {
+                byte[] prefix = stream.readNBytes(MAX_REASON_BYTES);
+                stream.transferTo(OutputStream.nullOutputStream());
+                return new String(prefix, StandardCharsets.UTF_8).stripTrailing();
+            }
+        });
+        SHELL_IO.execute(task);
+        return task;
+    }
 
-        if (exitCode == 2 && event.interceptable()) {
-            String stderr = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8).stripTrailing();
-            String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).stripTrailing();
-            String reason = stderr.isEmpty() ? stdout : stderr;
-            return HookInterceptResult.blocked(rule.name(), reason);
+    private static String outputBefore(Future<String> output, long deadline) {
+        try {
+            return output.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException ignored) {
+            // Missing diagnostics must not turn an explicit block into an allow.
         }
-
-        System.err.println("[hook " + rule.name() + "] " + event + " failed: exit code " + exitCode);
-        return null;
+        return "";
     }
 
     // ── HTTP action ─────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
@@ -70,7 +71,9 @@ public class GrepTool implements Tool {
             var matches = new SearchMatches(maxResults);
             SearchTree.walk(dir, path -> {
                 Path name = path.getFileName();
-                if (!Files.isRegularFile(path) || name == null || name.toString().startsWith(".")) {
+                // The permission pipeline checked the search root, not every symlink in the tree.
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                        || name == null || name.toString().startsWith(".")) {
                     return;
                 }
                 Path relative = dir.relativize(path);
