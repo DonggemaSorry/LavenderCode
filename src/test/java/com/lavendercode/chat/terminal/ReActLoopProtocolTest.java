@@ -70,6 +70,7 @@ class ReActLoopProtocolTest {
         var batchExec = PermissionTestSupport.bypassExecutor(30, 120, projectRoot);
         var tokens = new TokenAccumulator();
         var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        loop.setConfig(null, ToolRegistry.export());
         List<AgentEvent> events = new ArrayList<>();
         loop.run("test", events::add);
         return events;

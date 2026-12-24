@@ -55,10 +55,13 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
             List<Message> hist = (jsonl != null && java.nio.file.Files.exists(jsonl))
                 ? SessionRestorer.parseMessages(jsonl)
                 : List.of();
-            team.setMemberActive(current.name(), true);
             AtomicBoolean cancel = new AtomicBoolean(false);
             AtomicReference<List<Message>> out = new AtomicReference<>();
-            AgentDefinition def = AgentDefinition.forkBase(message);
+            boolean fork = "__fork__".equals(current.agentType());
+            AgentDefinition role = fork ? AgentDefinition.forkBase(message)
+                : services.catalog().resolve(current.agentType());
+            if (role == null) throw new IllegalStateException("队员角色已不可用: " + current.agentType());
+            AgentDefinition def = role.forTeammate(current.planModeRequired());
             ToolContext ctx = current.worktreePath() == null
                 ? ToolContext.empty()
                 : ToolContext.empty().withCwd(current.worktreePath());
@@ -66,13 +69,12 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
             CountDownLatch idReady = new CountDownLatch(1);
             String oldId = current.agentId();
             Callable<String> agentWork = SubAgentLauncher.buildWork(
-                services, def, message, true, true, hist, cancel, out, ctx);
+                services, def, message, fork, true, hist, cancel, out, ctx);
             Callable<String> work = () -> {
-                idReady.await(10, TimeUnit.SECONDS);
-                String aid = agentIdRef.get();
-                if (aid == null) {
-                    aid = "unknown";
+                if (!idReady.await(10, TimeUnit.SECONDS) || agentIdRef.get() == null) {
+                    throw new IllegalStateException("队员身份恢复未完成");
                 }
+                String aid = agentIdRef.get();
                 TeammateContext.set(new TeammateContext(
                     team.sanitizedName(), current.name(), aid, false));
                 IncomingMailHook.set(IncomingMailHook.forTeammate(team, aid));
@@ -83,21 +85,20 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
                         team.setMemberActive(current.name(), false);
                     } finally {
                         IncomingMailHook.clear();
+                        com.lavendercode.core.team.PlanApprovalState.clear();
                         TeammateContext.clear();
                     }
                 }
             };
             String newId = tm.launch(work, current.name(), hist, out, cancel);
-            agentIdRef.set(newId);
-            idReady.countDown();
-
-            new Mailbox(team.configDir()).migrateUnread(oldId, newId);
-            teamManager.registry().register(current.name(), newId);
-            team.removeMember(current.name());
-            team.addMember(new TeammateInfo(
-                current.name(), newId, current.agentType(), current.model(),
-                current.worktreePath(), current.branch(), current.backendType(),
-                current.paneId(), true, current.planModeRequired(), current.sessionDir()));
+            try {
+                new Mailbox(team.configDir()).migrateUnread(oldId, newId);
+                team.resumeMember(current.name(), oldId, newId);
+                teamManager.registry().register(current.name(), newId);
+                agentIdRef.set(newId);
+            } finally {
+                idReady.countDown();
+            }
         }
     }
 }

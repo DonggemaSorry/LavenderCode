@@ -1,8 +1,11 @@
 package com.lavendercode.core.prompt;
 
+import com.lavendercode.core.worktree.ProcessGitCli;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class EnvironmentInfoCollectorTest {
@@ -35,15 +38,18 @@ class EnvironmentInfoCollectorTest {
     }
 
     @Test
-    void includesGitStatusInGitRepo() {
-        String result = EnvironmentInfoCollector.collect("m", "v");
-        // This test runs in the project git repo, so git status should be present
-        assertThat(result).contains("Git status:");
+    void includesGitStatusInGitRepo(@TempDir Path repo) throws Exception {
+        var git = new ProcessGitCli();
+        git.run(repo, List.of("init"));
+        Files.writeString(repo.resolve("fixture.txt"), "local");
+        git.run(repo, List.of("add", "-f", "fixture.txt"));
+        String result = EnvironmentInfoCollector.collect("m", "v", repo.toString());
+        assertThat(result).contains("Git status:", "fixture.txt");
     }
 
     @Test
-    void doesNotContainApiKey() {
-        String result = EnvironmentInfoCollector.collect("m", "v");
+    void doesNotContainApiKey(@TempDir Path tempDir) {
+        String result = EnvironmentInfoCollector.collect("m", "v", tempDir.toString());
         assertThat(result).doesNotContain("api_key");
         assertThat(result).doesNotContain("apiKey");
         assertThat(result).doesNotContain("sk-");
@@ -51,15 +57,9 @@ class EnvironmentInfoCollectorTest {
 
     @Test
     void omitsGitStatusInNonGitDir(@TempDir Path tempDir) {
-        String origDir = System.getProperty("user.dir");
-        try {
-            System.setProperty("user.dir", tempDir.toString());
-            String result = EnvironmentInfoCollector.collect("m", "v");
-            assertThat(result).contains("Working directory:");
-            assertThat(result).contains("Platform:");
-            assertThat(result).doesNotContain("Git status:");
-        } finally {
-            System.setProperty("user.dir", origDir);
-        }
+        String result = EnvironmentInfoCollector.collect("m", "v", tempDir.toString());
+        assertThat(result).contains("Working directory: " + tempDir.toString().replace("\\", "/"));
+        assertThat(result).contains("Platform:");
+        assertThat(result).doesNotContain("Git status:");
     }
 }

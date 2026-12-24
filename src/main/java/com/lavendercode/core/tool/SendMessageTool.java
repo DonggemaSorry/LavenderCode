@@ -2,7 +2,6 @@ package com.lavendercode.core.tool;
 
 import com.lavendercode.core.task.BackgroundTask;
 import com.lavendercode.core.task.TaskManager;
-import com.lavendercode.core.task.TaskStatus;
 import java.util.List;
 import java.util.Map;
 
@@ -65,7 +64,7 @@ public final class SendMessageTool implements Tool {
                 task.conversation(), cancelFlag, conversationOut),
             name + "-followup",
             task.conversation(),
-            conversationOut);
+            conversationOut, cancelFlag);
         return ToolResult.success("relaunched", "{\"task_id\":\"" + newTaskId + "\",\"status\":\"async_launched\"}");
     }
 

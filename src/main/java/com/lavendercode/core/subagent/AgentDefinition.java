@@ -18,6 +18,17 @@ public record AgentDefinition(
 ) {
     public static final int DEFAULT_MAX_TURNS = 25;
 
+    public AgentDefinition forTeammate(boolean planRequired) {
+        var mode = planRequired || permissionMode == PermissionMode.PLAN
+            ? PermissionMode.PLAN : PermissionMode.DONT_ASK;
+        return new AgentDefinition(name, description, tools, disallowedTools, model, maxTurns,
+            mode, forceBackground, isolation, (systemPrompt == null ? "" : systemPrompt) + """
+
+            You are a teammate. Use TeamSendMessage to share findings with the team lead.
+            Coordinate work through the team's task list and messages.
+            """, source);
+    }
+
     public static AgentDefinition forkBase(String boilerplateBody) {
         return new AgentDefinition(
             "__fork__",

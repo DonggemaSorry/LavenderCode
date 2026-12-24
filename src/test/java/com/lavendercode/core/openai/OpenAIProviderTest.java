@@ -40,11 +40,12 @@ class OpenAIProviderTest {
 
     @Test
     void parsesAnErrorWithoutChoicesAsATerminalEvent() {
-        var event = provider.parseSseEvent("""
+        var events = new java.util.ArrayList<StreamEvent>();
+        new OpenAIStreamParser().parse("""
             {"error":{"message":"Invalid API key","code":"invalid_api_key"}}
-            """);
+            """, events::add);
 
-        assertThat(event).isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
+        assertThat(events).singleElement().isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
             assertThat(error.message()).isEqualTo("Invalid API key");
             assertThat(error.isRetryable()).isFalse();
         });

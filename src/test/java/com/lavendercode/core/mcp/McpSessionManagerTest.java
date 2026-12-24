@@ -55,7 +55,7 @@ class McpSessionManagerTest {
 
     private McpServerConfig mockServerConfig(boolean readOnly) throws Exception {
         Path javaBin = javaCommand();
-        String classpath = System.getProperty("java.class.path");
+        String classpath = MockStdioMcpServer.classpath();
         java.util.List<String> args = new java.util.ArrayList<>();
         args.add("-cp");
         args.add(classpath);

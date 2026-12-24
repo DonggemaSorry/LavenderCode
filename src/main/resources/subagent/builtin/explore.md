@@ -1,7 +1,8 @@
 ---
 name: explore
 description: Fast read-only codebase exploration sub-agent
-disallowedTools: [write_file, edit_file]
+tools: [read_file, search_file, search_content]
+disallowedTools: [write_file, edit_file, TeamTaskCreate, TeamTaskUpdate]
 model: haiku
 maxTurns: 30
 permissionMode: default

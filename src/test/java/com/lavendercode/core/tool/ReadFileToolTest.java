@@ -51,9 +51,10 @@ class ReadFileToolTest {
     }
 
     @Test
-    void relativePathIsResolved() {
-        // Relative paths are now resolved against the working directory instead of being rejected
-        var r = tool.execute(Map.of("path", "relative.txt"));
+    void relativePathIsResolved() throws Exception {
+        Files.writeString(dir.resolve("relative.txt"), "isolated input");
+        var r = tool.execute(ToolContext.empty().withCwd(dir), Map.of("path", "relative.txt"));
         assertThat(r.success()).isTrue();
+        assertThat(r.content()).contains("1: isolated input");
     }
 }

@@ -7,7 +7,9 @@ import okhttp3.Response;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayDeque;
 import java.util.NoSuchElementException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -15,17 +17,30 @@ import java.util.function.Function;
  */
 public final class SseStreamEventIterator implements StreamEventIterator {
 
+    public interface FrameParser {
+        void parse(String data, Consumer<StreamEvent> emit);
+        default void endOfInput(Consumer<StreamEvent> emit) {}
+    }
+
     private final SseEventReader sseReader;
     private final Response response;
     private final Call call;
-    private final Function<String, StreamEvent> parser;
-    private StreamEvent nextEvent;
+    private final FrameParser parser;
+    private final ArrayDeque<StreamEvent> pending = new ArrayDeque<>();
+    private boolean exhausted;
     private boolean closed;
 
     public SseStreamEventIterator(SseEventReader sseReader,
                                     Response response,
                                     Call call,
                                     Function<String, StreamEvent> parser) {
+        this(sseReader, response, call, (data, emit) -> {
+            StreamEvent event = parser.apply(data);
+            if (event != null) emit.accept(event);
+        });
+    }
+
+    public SseStreamEventIterator(SseEventReader sseReader, Response response, Call call, FrameParser parser) {
         this.sseReader = sseReader;
         this.response = response;
         this.call = call;
@@ -41,11 +56,8 @@ public final class SseStreamEventIterator implements StreamEventIterator {
         if (closed) {
             return false;
         }
-        if (nextEvent != null) {
-            return true;
-        }
-        advance();
-        return nextEvent != null;
+        if (pending.isEmpty() && !exhausted) advance();
+        return !pending.isEmpty();
     }
 
     @Override
@@ -53,19 +65,24 @@ public final class SseStreamEventIterator implements StreamEventIterator {
         if (!hasNext()) {
             throw new NoSuchElementException();
         }
-        StreamEvent event = nextEvent;
-        nextEvent = null;
-        return event;
+        return pending.removeFirst();
     }
 
     private void advance() {
         try {
-            while (!closed && nextEvent == null && sseReader.hasNext()) {
-                String data = sseReader.next();
-                nextEvent = parser.apply(data);
+            while (!closed && pending.isEmpty() && !exhausted) {
+                if (sseReader.hasNext()) {
+                    parser.parse(sseReader.next(), pending::addLast);
+                    if (pending.peekLast() instanceof StreamEvent.StreamComplete
+                            || pending.peekLast() instanceof StreamEvent.StreamError) exhausted = true;
+                } else {
+                    exhausted = true;
+                    parser.endOfInput(pending::addLast);
+                }
             }
         } catch (UncheckedIOException e) {
-            nextEvent = StreamEvent.StreamError.connectionFailure(e.getCause());
+            exhausted = true;
+            pending.add(StreamEvent.StreamError.connectionFailure(e.getCause()));
         }
     }
 

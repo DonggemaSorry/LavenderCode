@@ -35,9 +35,9 @@ public final class IncomingMailHook {
                 return Optional.empty();
             }
             String formatted = IncomingMessageFormatter.format(unread);
-            // Plan 审批副作用：收到 approve 时切 DEFAULT（via TeammateContext side channel）
             for (MailMessage m : unread) {
-                if ("plan_approval_response".equals(m.type()) && m.payload() instanceof java.util.Map<?, ?> map) {
+                if ("lead".equals(m.from()) && "plan_approval_response".equals(m.type())
+                        && m.payload() instanceof java.util.Map<?, ?> map) {
                     Object approve = map.get("approve");
                     if (Boolean.TRUE.equals(approve) || "true".equalsIgnoreCase(String.valueOf(approve))) {
                         PlanApprovalState.markApproved();

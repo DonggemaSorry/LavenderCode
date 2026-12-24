@@ -83,7 +83,8 @@ public record SubAgentServices(
     }
 
     public SubAgentLoopRunner createRunner(AgentDefinition def, ToolContext ctx) {
-        return new SubAgentLoopRunner(provider, config, createToolExecutor(def, ctx), def.maxTurns());
+        return new SubAgentLoopRunner(provider, config, createToolExecutor(def, ctx), def.maxTurns(),
+            def.permissionMode() == PermissionMode.PLAN);
     }
 
     public boolean hasForegroundSubAgent() {

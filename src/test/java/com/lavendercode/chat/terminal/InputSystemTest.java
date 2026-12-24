@@ -1,9 +1,9 @@
 package com.lavendercode.chat.terminal;
 
 import org.jline.terminal.impl.DumbTerminal;
+import org.jline.utils.NonBlockingInputStream;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -62,7 +62,7 @@ class InputSystemTest {
     void resumeHandsOffTheTerminalBeforeReadingTheNextDraft() throws Exception {
         var inputQueue = new LinkedBlockingQueue<InputEvent>();
         var renderQueue = new LinkedBlockingQueue<RenderEvent>();
-        var input = new ByteArrayInputStream("/resume\rselected-session\r".getBytes(StandardCharsets.UTF_8));
+        var input = scriptedKeys("/resume\rselected-session\r");
         try (var terminal = new DumbTerminal("test", "dumb", input, new ByteArrayOutputStream(),
             StandardCharsets.UTF_8)) {
             var inputSystem = new InputSystem(terminal, inputQueue, renderQueue, new InputAreaLayout(),
@@ -94,11 +94,27 @@ class InputSystemTest {
                 super.put(event);
             }
         };
-        var input = new ByteArrayInputStream(keys.getBytes(StandardCharsets.UTF_8));
+        var input = scriptedKeys(keys);
         try (var terminal = new DumbTerminal("test", "dumb", input, new ByteArrayOutputStream(),
             StandardCharsets.UTF_8)) {
             new InputSystem(terminal, inputQueue, renderQueue, new InputAreaLayout()).run();
         }
         return List.copyOf(inputQueue);
+    }
+
+    // All bytes are already available. A JLine helper thread scheduled after the ESC timeout
+    // would turn a complete cursor sequence into a standalone cancel event on a busy machine.
+    private static NonBlockingInputStream scriptedKeys(String keys) {
+        byte[] bytes = keys.getBytes(StandardCharsets.UTF_8);
+        return new NonBlockingInputStream() {
+            private int offset;
+
+            @Override public int read(long timeout, boolean peek) {
+                if (offset == bytes.length) return EOF;
+                int value = Byte.toUnsignedInt(bytes[offset]);
+                if (!peek) offset++;
+                return value;
+            }
+        };
     }
 }

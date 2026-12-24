@@ -18,7 +18,9 @@ final class SearchTree {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                if (!directory.equals(root) && EXCLUDED_DIRECTORIES.contains(directory.getFileName().toString())) {
+                // On Windows a junction is a directory with isOther() set, even without FOLLOW_LINKS.
+                if (!directory.equals(root) && (attributes.isOther()
+                        || EXCLUDED_DIRECTORIES.contains(directory.getFileName().toString()))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 visit.accept(directory);
@@ -27,7 +29,7 @@ final class SearchTree {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                visit.accept(file);
+                if (!attributes.isSymbolicLink()) visit.accept(file);
                 return FileVisitResult.CONTINUE;
             }
         });

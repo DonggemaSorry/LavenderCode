@@ -219,7 +219,15 @@ class MemoryServiceUpdateTest {
         Process holder = new ProcessBuilder(java, "-cp", testClasses, LogLockHolder.class.getName(),
             log.toString(), ready.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try {
-            awaitFile(ready);
+            // JVM startup can dominate this test on a busy host. Only start measuring
+            // the lock behavior once the child confirms that it holds the lock.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (!Files.exists(ready) && System.nanoTime() < deadline) {
+                if (holder.waitFor(25, TimeUnit.MILLISECONDS)) {
+                    throw new AssertionError("Lock holder exited before taking the lock: " + holder.exitValue());
+                }
+            }
+            assertThat(ready).as("child JVM acquired the diagnostic log lock").exists();
             var provider = new ThrowingProvider();
             var notices = new LinkedBlockingQueue<MemoryService.UpdateFailure>();
             new MemoryService(projectRoot, userHome).maybeUpdateAsync(

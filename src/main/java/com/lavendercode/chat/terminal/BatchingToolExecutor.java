@@ -2,6 +2,8 @@ package com.lavendercode.chat.terminal;
 
 import com.lavendercode.core.hook.*;
 import com.lavendercode.core.permission.*;
+import com.lavendercode.core.subagent.SubAgentCallContext;
+import com.lavendercode.core.team.TeammateContext;
 import com.lavendercode.core.tool.*;
 import java.nio.file.Path;
 import java.util.*;
@@ -51,17 +53,26 @@ public class BatchingToolExecutor {
 
     List<ToolResult> execute(List<ToolCall> calls, java.util.function.Consumer<AgentEvent> sink,
                              AtomicBoolean cancelFlag, TaskProgress progress) {
+        return execute(calls, sink, cancelFlag, progress, null);
+    }
+
+    List<ToolResult> execute(List<ToolCall> calls, java.util.function.Consumer<AgentEvent> sink,
+                             AtomicBoolean cancelFlag, TaskProgress progress, Set<String> allowed) {
         List<ToolResult> results = new ArrayList<>();
         List<ToolCall> currentBatch = new ArrayList<>();
 
         for (ToolCall tc : calls) {
             Tool tool = ToolRegistry.get(tc.name());
-            if (tool == null || !tool.isReadOnly()) {
+            boolean hidden = allowed != null && !allowed.contains(tc.name());
+            if (hidden || tool == null || !tool.isReadOnly()) {
                 if (!currentBatch.isEmpty()) {
                     results.addAll(executeConcurrent(currentBatch, sink, cancelFlag));
                     currentBatch.clear();
                 }
-                ToolResult result = executeOne(tc, cancelFlag, progress);
+                // Block unadvertised tools before hooks, prompts, or side effects.
+                ToolResult result = hidden
+                    ? ToolResult.error("PERMISSION_DENIED", "当前会话未开放该工具", tc.name())
+                    : executeOne(tc, cancelFlag, progress);
                 results.add(result);
                 if (progress != null && progress.hasUncertainSideEffect(tc, result)) {
                     while (results.size() < calls.size()) {
@@ -82,9 +93,10 @@ public class BatchingToolExecutor {
     private List<ToolResult> executeConcurrent(List<ToolCall> batch,
                                                 java.util.function.Consumer<AgentEvent> sink,
                                                 AtomicBoolean cancelFlag) {
+        var caller = Caller.capture();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<ToolResult>> futures = batch.stream()
-                .map(tc -> executor.submit(() -> executeOne(tc, cancelFlag, null)))
+                .map(tc -> executor.submit(() -> caller.run(() -> executeOne(tc, cancelFlag, null))))
                 .toList();
             List<ToolResult> results = new ArrayList<>();
             for (Future<ToolResult> f : futures) {
@@ -95,6 +107,25 @@ public class BatchingToolExecutor {
                 }
             }
             return results;
+        }
+    }
+
+    // Both the read-batch worker and the timeout worker cross thread-local identity boundaries.
+    private record Caller(TeammateContext member, SubAgentCallContext.Kind kind) {
+        static Caller capture() {
+            return new Caller(TeammateContext.get(), SubAgentCallContext.current());
+        }
+
+        ToolResult run(Callable<ToolResult> work) {
+            var previous = TeammateContext.get();
+            if (member == null) TeammateContext.clear();
+            else TeammateContext.set(member);
+            try {
+                return SubAgentCallContext.run(kind, work);
+            } finally {
+                if (previous == null) TeammateContext.clear();
+                else TeammateContext.set(previous);
+            }
         }
     }
 
@@ -138,8 +169,9 @@ public class BatchingToolExecutor {
             boolean recording = progress != null && progress.beforeTool(tc);
             ToolResult result = null;
             try {
+                var caller = Caller.capture();
                 result = cancelFlag.get() ? ToolResult.cancelled(tc.name())
-                    : CompletableFuture.supplyAsync(() -> tool.execute(toolContext, tc.parameters()))
+                    : CompletableFuture.supplyAsync(() -> caller.run(() -> tool.execute(toolContext, tc.parameters())))
                         .orTimeout(timeout, TimeUnit.SECONDS)
                         .exceptionally(ex -> ToolResult.error("TIMEOUT", "超时·" + tc.name(), ex.getMessage()))
                         .get();

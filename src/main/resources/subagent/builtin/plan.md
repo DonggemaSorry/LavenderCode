@@ -1,7 +1,8 @@
 ---
 name: plan
 description: Read-only planning sub-agent
-disallowedTools: [Agent, write_file, edit_file]
+tools: [read_file, search_file, search_content]
+disallowedTools: [Agent, write_file, edit_file, TeamTaskCreate, TeamTaskUpdate]
 maxTurns: 15
 permissionMode: plan
 ---

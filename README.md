@@ -11,16 +11,16 @@ LavenderCode 是一款运行在本地终端中的 **AI 编程助手**（Java 21 
 | 能力 | 说明 |
 |------|------|
 | **流式对话 TUI** | JLine 终端界面，Markdown 渲染，状态栏显示模型/模式 |
-| **工具调用** | 读/写/改文件、Glob、Grep、Shell、安装 Skill |
-| **Agent Loop** | 多轮「推理 → 工具 → 回灌」；只读工具可并发 |
+| **工具调用** | 读写和编辑文件、Glob、Grep、可选 Shell |
+| **Agent Loop** | 多轮调用工具并回传结果。连续只读调用可并发，写操作保持顺序 |
 | **计划模式** | `/plan` 只读规划，`/do` 切回执行 |
 | **权限系统** | 五层闸门 + HITL；Shift+Tab 切换模式 |
-| **Skills** | 文件化 SOP，注册为 `/技能名`；可从 GitHub 安装 |
+| **Skills** | 从用户和项目目录加载本地技能，注册为 `/技能名` |
 | **MCP** | 接入外部 MCP 工具（stdio / HTTP） |
 | **记忆与指令** | `LAVENDERCODE.md` + 自动笔记 + 会话恢复 |
 | **上下文压缩** | 自动压缩 + `/compact` 手动压缩 |
 | **子 Agent** | `Agent` 工具委派；后台任务管理 |
-| **Agent Team** | 多队员协作；`/team` 管理 |
+| **Agent Team** | 进程内队员、共享任务、邮箱和 `/team` 管理 |
 | **Worktree** | Git Worktree 隔离写盘；`/worktree` 管理 |
 | **Hooks** | 生命周期 YAML 钩子；可拦截工具/提示 |
 
@@ -30,7 +30,8 @@ LavenderCode 是一款运行在本地终端中的 **AI 编程助手**（Java 21 
 
 - **Java 21+**
 - **Maven 3.8+**
-- 可用的 LLM API Key（Anthropic 或 OpenAI 兼容端点）
+- 使用交互对话或真实模型评测时，需要 Anthropic 或 OpenAI 兼容端点的 API Key
+- Git 用于 Worktree、补丁和历史缺陷评测。普通离线测试不需要 API Key
 
 ---
 
@@ -101,7 +102,7 @@ providers:
 | `coordinator_mode` | `false` | Coordinator 模式（需环境变量双锁） |
 | `fork_teammate` | `false` | Fork 派生队友相关 |
 
-**Coordinator 双锁：** `options.coordinator_mode: true` **且** 环境变量 `LAVENDERCODE_COORDINATOR_MODE` 为真值。
+启用 Coordinator 需要同时设置 `options.coordinator_mode: true` 和环境变量 `LAVENDERCODE_COORDINATOR_MODE=true`。环境变量也接受 `1` 和 `yes`。
 
 ---
 
@@ -161,7 +162,6 @@ Skills 会额外注册为 `/<skill-name>`（帮助里带 `[skill]` 标记）。
 | `search_file` | Glob 按路径模式搜文件 |
 | `search_content` | Grep 按内容搜代码 |
 | `execute_command` | 执行 Shell（需 `command_execution_enabled`） |
-| `install_skill` | 从 GitHub URL 安装 Skill |
 | `Agent` | 启动子 Agent / Team 队员 |
 | `TaskList` / `TaskGet` / `TaskStop` | 后台任务管理 |
 | `SendMessage` | 向后台任务续派消息 |
@@ -169,7 +169,9 @@ Skills 会额外注册为 `/<skill-name>`（帮助里带 `[skill]` 标记）。
 
 MCP 工具命名：`mcp__<server>__<tool>`。
 
-权限规则中使用友好名：`Bash`、`Read`、`Write`、`Edit`、`Glob`、`Grep`（对应上述本地工具）。
+权限规则使用本地工具的友好名 `Bash`、`Read`、`Write`、`Edit`、`Glob`、`Grep`。Agent 和团队工具使用上表的原名。
+
+OpenAI 兼容流为每个请求单独维护工具调用状态。同一帧可以同时携带文本、多个工具片段和用量信息。收到 `finish_reason: "tool_calls"` 后，解析器按 `index` 顺序交付完整调用。缺少结束标记、调用身份冲突或参数 JSON 无效会使这批工具调用失败。
 
 ---
 
@@ -177,7 +179,9 @@ MCP 工具命名：`mcp__<server>__<tool>`。
 
 ### 1. 权限系统
 
-五层：黑名单 → 沙箱 → 规则 → 模式兜底 → HITL（人工确认）。
+工具执行前先核对当前会话或角色公开的工具集合、调用参数和队员身份。通过后依次检查黑名单、项目文件路径、权限规则和模式默认行为，需要确认时交给用户（HITL）。文件路径检查只约束相应的文件工具。Shell、Hooks 和外部 MCP 服务仍在各自的运行环境中执行。
+
+文件工具会解析项目根目录和目标路径中已有部分的真实路径，拒绝指向项目外的链接和无法解析的链接。创建新文件时也会检查已有的父目录。文件名和内容搜索会跳过遍历中遇到的符号链接和 Windows 目录联接。检查发生在执行前，无法防止其他进程在检查后替换文件或目录。处理不可信仓库时仍需使用独立的受限环境。
 
 **模式：** `default` / `acceptEdits` / `plan` / `bypassPermissions`（子 Agent 另有 `dontAsk`）
 
@@ -193,9 +197,21 @@ rules:
   - "Bash(git *)": allow
   - "Bash(=rm -rf /)": deny
   - "Write(*.env)": deny
+  - "Agent(=explore)": allow
+  - "TeamDelete(=demo)": deny
 ```
 
 模式前缀：`=` exact、`~` regex、`!` not，默认 glob。HITL 可选择「允许本次」「在当前对话中允许」或「拒绝本次」。当前对话的授权只在内存中保存。同一 Agent 在相同权限模式、工作目录和工具参数下可复用授权。执行 `/clear`、成功恢复会话或退出程序时，授权失效。
+
+Agent、任务和团队工具的规则匹配字段如下。同一配置层内拒绝规则优先。默认模式下，表中的查询工具无需确认，其余操作需要确认，显式规则可以改变默认行为。
+
+| 工具 | 规则匹配字段 | 分类 |
+| --- | --- | --- |
+| `Agent` | 优先使用 `subagent_type`。省略时普通委派匹配 `fork`，团队委派默认匹配 `general-purpose`，启用 `fork_teammate` 后匹配 `fork` | 委派 |
+| `TaskList` / `TaskGet` | 空字符串 / `task_id` | 只读 |
+| `TaskStop` / `SendMessage` | `task_id` / `name` | 任务操作 |
+| `TeamTaskList` / `TeamTaskGet` | 规范化的团队名 | 只读 |
+| `TeamCreate` / `TeamDelete` / `TeamTaskCreate` / `TeamTaskUpdate` / `TeamSendMessage` | 规范化的团队名 | 团队操作 |
 
 ### 2. Skills
 
@@ -208,7 +224,7 @@ rules:
 
 常用元数据：`name`、`description`、`whenToUse`、`allowed_tools`、`mode`（`inline`|`fork`）、`fork_context`（`none`|`recent`|`full`）。
 
-调用：`/<name> [args]`，正文可用 `$ARGUMENTS`。也可让 Agent 调用 `install_skill` 从 GitHub 安装。
+输入 `/<name> [args]` 调用，正文可用 `$ARGUMENTS`。请将审核过的技能放进上述本地目录，重启后加载。GitHub 远程下载尚未实现，当前未向模型注册 `install_skill`。
 
 ### 3. MCP
 
@@ -258,11 +274,13 @@ Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记�
 
 配置：`~/.lavendercode/hooks.yaml` 或 `.lavendercode/hooks.yaml`。
 
-事件示例：`SessionStart`、`PreToolUse`、`UserPromptSubmit`、`PreCompact` 等。动作：`shell` | `prompt` | `http` | `subagent`。用 `/hooks` 查看已加载规则；`PreToolUse` / `UserPromptSubmit` 可拦截（shell exit 2，或 HTTP 返回 `{"decision":"block"}`）。
+用 `/hooks` 查看规则。已实现 `shell`、`prompt` 和 `http` 动作，`subagent` 动作只会记录提示并跳过。可在 `PreToolUse` 或 `UserPromptSubmit` 设置同步规则拦截操作，方法是让 Shell 返回退出码 2，或让 HTTP 返回 `{"decision":"block"}`。
+
+Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。拦截原因优先取标准错误输出，其次取标准输出，每个流最多保留前 16 KiB。钩子超时或执行异常时会记录错误并继续执行，请同时配置权限规则来限制敏感操作。
 
 ### 6. 子 Agent
 
-Agent 通过 `Agent` 工具委派。内置角色：`explore`、`plan`、`general-purpose`（见 `src/main/resources/subagent/builtin/`）。
+通过 `Agent` 委派时需要 `prompt` 和 `description`。内置的 `explore` 和 `plan` 只开放文件读取和搜索，在团队中还可查询本团队任务并发送消息。`general-purpose` 适合需要修改文件的工作。角色定义在 [builtin](src/main/resources/subagent/builtin/)。
 
 自定义角色目录：
 
@@ -271,12 +289,17 @@ Agent 通过 `Agent` 工具委派。内置角色：`explore`、`plan`、`general
 
 （Markdown + frontmatter）
 
-后台任务：`TaskList` / `TaskGet` / `TaskStop` / `SendMessage`；前台超时或 Esc 可转后台。
+用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。前台任务可在超时或按 Esc 后转入后台。`TaskStop` 发出协作式取消请求，阻止后续工具调用。已开始的网络或文件操作可能仍要等待返回，已写入的内容不会自动撤销。
 
 ### 7. Agent Team
 
-- **Agent 侧：** `TeamCreate` → `Agent`（带 `teamName`）派队员 → `TeamTask*` / `TeamSendMessage`
-- **用户侧：**
+主会话可通过 `TeamCreate` 建队，调用带 `teamName` 的 `Agent` 启动队员。派队员需要在 Git 仓库根目录运行并可创建 Worktree。队员名应唯一，`lead` 保留给负责人。
+
+- 普通主会话隐藏共享任务和消息工具。启用 Coordinator 后，负责人可使用 `TeamTaskCreate`、`TeamTaskList`、`TeamTaskGet`、`TeamTaskUpdate` 和 `TeamSendMessage`。
+- 队员只能操作所属团队，可省略 `teamName`。队员默认使用 `dontAsk`，仍受角色工具列表和显式拒绝规则限制。请在授权派发任务前核对角色和工作范围。
+- 设置 `planModeRequired: true` 时，队员在获批前只能查询或发送消息。负责人通过 `TeamSendMessage` 发送 `type: plan_approval_response` 和 `payload: {"approve":true}` 后，队员可使用本角色允许的工具，仍需通过权限管道。
+
+用户可以在终端运行以下管理命令。
 
 ```text
 /team list
@@ -285,7 +308,9 @@ Agent 通过 `Agent` 工具委派。内置角色：`explore`、`plan`、`general
 /team kill <member>
 ```
 
-后端支持 tmux / iTerm2 / in-process。Coordinator 模式见上文双锁说明。
+**删队前先保留需要的改动。** `TeamDelete` 和 `/team delete` 会清理团队配置、会话目录，并尝试丢弃和移除成员的 Worktree。使用 `--force` 还会对活跃队员请求取消。
+
+当前只实现 `in-process` 后端。tmux 与 iTerm2 仅有环境检测，命中时可能导致建队失败。在这类环境中启动前请设置 `LAVENDERCODE_TEAM_BACKEND=in-process`。PowerShell 可用 `$env:LAVENDERCODE_TEAM_BACKEND = "in-process"`。
 
 ### 8. Worktree 隔离
 
@@ -322,21 +347,66 @@ Agent 通过 `Agent` 工具委派。内置角色：`explore`、`plan`、`general
 | `LAVENDERCODE.md` 及 `.lavendercode/` / `~/.lavendercode/` 下同名文件 | 项目/用户指令 |
 | `~/.lavendercode/skills/`、`.lavendercode/skills/` | Skills |
 | `~/.lavendercode/agents/`、`.lavendercode/agents/` | 子 Agent 角色 |
+| `~/.lavendercode/teams/` | 团队配置、共享任务及邮箱 |
 | `~/.lavendercode/memory/`、`.lavendercode/memory/` | 长期记忆 |
 | `.lavendercode/sessions/` | 会话存档 |
 | `.lavendercode/worktrees/` | Worktree 目录 |
 
 ---
 
-## 历史缺陷评测
+## 测试与构建
 
-先用 `mvn -DskipTests package` 构建项目。在 Windows 项目根目录运行以下命令，验证三个历史版本可以复现问题、当前版本可以通过独立验收。
+在项目根目录使用完整 JDK 21 或更高版本和 Maven。单元测试与集成测试使用本地样本、临时目录和模拟 HTTP 服务，不需要配置真实模型。Git 相关测试需要本机可执行 `git`。
 
-```cmd
-java --class-path "target/classes;target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar" scripts/benchmarks/Benchmark.java --baseline
+```bash
+mvn verify
 ```
 
-将 `--baseline` 换成 `--config config.yaml 2` 后，评测器会使用配置中的第一个模型，将历史源文件和缺陷描述发送到该模型端点，每个缺陷运行两次。报告保存在 `target/benchmark-results/`，包含独立验收、耗时、Token、权限请求次数和变更范围。
+`mvn verify` 会测试并打包。需要从空构建目录验证时，先保存 `target/` 下想保留的评测报告，再运行 `mvn clean verify`。Surefire 的逐类结果在 `target/surefire-reports/`。Windows 上部分符号链接测试会跳过，可在 Linux 或 macOS 的原生文件系统上补跑。
+
+以下命令可在 Windows PowerShell 中单独复跑权限、流解析、文件隔离、终端输入和评测器测试。
+
+```powershell
+mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopRunnerTest,ToolFilterTest,OpenAIIntegrationTest,ReadFileToolTest,WriteFileToolTest,BenchmarkTest,SandboxLayerTest,GrepToolTest,WorktreeManagerTest,InputSystemTest,TerminalKeyReaderEofTest" test
+```
+
+## 代码修复评测
+
+[评测器](scripts/benchmarks/Benchmark.java) 包含 3 个历史缺陷和 [12 个构造题](scripts/benchmarks/fixtures.json)。构造题包含单文件、多文件与只读契约三组。每题先验证初始代码可编译且触发预期断言，再验证参考实现能通过。历史题需要完整 Git 历史，包含 `1ef8b89` 和 `755dc0a` 两个提交。
+
+**2026-12-24 的一次实测**使用 `deepseek-chat`，每题一次，合计通过 13/15。历史缺陷通过 1/3，构造题通过 12/12，单题耗时中位数 5.045 秒。样本量有限，结果仅适用于本次条件。[逐题记录和失败分析](scripts/benchmarks/RESULTS.md)
+
+### 离线验证
+
+先运行 `mvn -DskipTests package`。在 Windows PowerShell 中执行以下命令，全量基线不调用模型。
+
+```powershell
+$cp = "target/classes;target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar"
+$bench = "scripts/benchmarks/Benchmark.java"
+java --class-path $cp $bench --baseline
+# 缺少 Git 历史时也可单独验证一道构造题
+java --class-path $cp $bench --baseline --case retry-limit
+```
+
+在 macOS 或 Linux 上将类路径分隔符换成 `:`，并使用对应 shell 的变量赋值语法。
+
+### 可选的真实模型评测
+
+**使用前核对配置中的第一个 Provider、端点、样本和费用。** 采集会将任务说明、工具定义和工具返回的样本内容发送给该模型。每次任务最多 12 轮、180 秒，每轮最多生成 4096 Token。一次任务可涉及多次 API 请求。评测器使用独立会话和题目目录，仅提供读写、编辑和搜索工具，限制可见文件与可写目标。
+
+```powershell
+# 采集全部 15 题，每题一次。仅采集，不编译模型的输出
+java --class-path $cp $bench --collect config.yaml 1
+
+# 检查输出后，在隔离环境中将下方路径换成采集命令打印的报告目录
+java --class-path $cp $bench --grade "target/benchmark-results/run-实际编号"
+```
+
+- `--collect`、`--config` 和 `--baseline` 均可追加 `--case <任务 ID>`。两个调用模型的入口允许每题运行 1 到 5 次。`--baseline` 始终离线。
+- `--grade` 读取同一目录下的 `report.json` 和各题输出，核对变更路径和采集时的文件摘要，重新验证基线、编译并运行验收程序，不再请求模型。缺少文件摘要的旧报告只比较变更路径。请在没有敏感凭据、限制联网和文件访问的环境里执行。Java 子进程的超时和内存限制无法替代操作系统隔离。
+- 兼容入口 `--config config.yaml 1` 会在同一次运行中完成基线、采集和判分，适用于已隔离的受控环境。
+- 仅当模型正常结束、没有触发范围拒绝、修改文件集合符合要求、Java 编译及独立断言都通过时才计为成功。采集阶段的 `PENDING` 表示尚未判分。接口失败或超时会保留已有记录并终止后续采集。
+- 报告在 `target/benchmark-results/<运行目录>/report.json`。查看 `summary.planned`、`attempted`、`passed`、`firstPasses` 以及每题的 `outcome`、`verdict`、变更路径、轮数、工具调用、拒绝次数、Token 和耗时。完整目录还包含样本和编译产物，分享前请检查内容。
 
 ## 项目结构
 
@@ -345,6 +415,8 @@ Lavendercode/
 ├── pom.xml
 ├── config.yaml.example
 ├── README.md
+├── scripts/benchmarks/               # 历史缺陷、构造题及实测记录
+├── src/test/java/com/lavendercode/   # 单元、集成与回归测试
 ├── src/main/java/com/lavendercode/
 │   ├── LavenderCode.java              # 入口
 │   ├── chat/session/                  # 会话持久化

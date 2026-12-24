@@ -26,6 +26,7 @@ class ReActLoopPermissionTest {
     void setUp() {
         sessionManager = new InMemorySessionManager();
         ToolRegistry.clear();
+        WriteStub.EXECUTED.set(false);
         ToolRegistry.register(new WriteStub());
         PermissionPipeline pipeline = PermissionPipeline.create(
             PermissionConfig.empty(),
@@ -43,7 +44,7 @@ class ReActLoopPermissionTest {
     void loopContinuesAfterPermissionDeny() {
         var provider = new TwoRoundProvider();
         var loop = new ReActLoop(provider, sessionManager, batchExecutor, new TokenAccumulator(), 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
-        loop.setConfig(config(), List.of(), "stable", "env",
+        loop.setConfig(config(), ToolRegistry.export(), "stable", "env",
             new PermissionModeManager(PermissionMode.DEFAULT));
 
         List<AgentEvent> events = new ArrayList<>();
@@ -58,6 +59,20 @@ class ReActLoopPermissionTest {
             .anyMatch(r -> "PERMISSION_DENIED".equals(r.errorCategory()));
         assertThat(hasPermissionDenied).isTrue();
         assertThat(WriteStub.EXECUTED.get()).isFalse();
+    }
+
+    @Test
+    void planCannotDispatchUnadvertisedWritesEvenWhenThePipelineWouldAllowThem() {
+        var mode = new PermissionModeManager(PermissionMode.PLAN);
+        var permissive = new BatchingToolExecutor(10, 10, (ctx, flag) -> PermissionOutcome.allow(), root);
+        var loop = new ReActLoop(new TwoRoundProvider(), sessionManager, permissive,
+            new TokenAccumulator(), 10, 3, null);
+        loop.setConfig(config(), mode.getToolDefinitions(true), "stable", "env", mode);
+        loop.run("read only", event -> {});
+        assertThat(WriteStub.EXECUTED).isFalse();
+        assertThat(sessionManager.getHistory().stream().filter(m -> m.role() == Role.TOOL)
+            .flatMap(m -> m.toolResults().stream()).map(ToolResult::errorCategory))
+            .containsExactly("PERMISSION_DENIED");
     }
 
     private static LlmConfig config() {

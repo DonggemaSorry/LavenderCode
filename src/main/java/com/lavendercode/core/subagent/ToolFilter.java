@@ -48,10 +48,6 @@ public final class ToolFilter {
             all.removeAll(TEAM_LEAD_ONLY_TOOLS);
         }
 
-        if (def.disallowedTools() != null) {
-            all.removeAll(def.disallowedTools());
-        }
-
         if (def.tools() != null && !def.tools().isEmpty()) {
             all.retainAll(new HashSet<>(def.tools()));
             if (teamCollaboration) {
@@ -59,6 +55,10 @@ public final class ToolFilter {
             }
         }
 
+        // Explicit exclusions also apply to the collaboration tools added above.
+        if (def.disallowedTools() != null) {
+            all.removeAll(def.disallowedTools());
+        }
         return all;
     }
 

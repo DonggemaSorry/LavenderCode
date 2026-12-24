@@ -44,7 +44,7 @@ public final class AgentTool implements Tool {
     public String description() {
         return "Launch a sub-agent to perform a task in an isolated context. "
             + "Use subagent_type for predefined roles (explore, plan, general-purpose) "
-            + "or omit for Fork mode.";
+            + "or omit for Fork mode. A teammate defaults to general-purpose unless fork_teammate is enabled.";
     }
 
     @Override
@@ -57,7 +57,7 @@ public final class AgentTool implements Tool {
                 "description", new ToolParameterSchema.PropertyDef(
                     "string", "Short description for UI", null, null),
                 "subagent_type", new ToolParameterSchema.PropertyDef(
-                    "string", "Predefined role name; omit for Fork", null, null),
+                    "string", "Role name. Omit for a fork or the configured default teammate.", null, null),
                 "model", new ToolParameterSchema.PropertyDef(
                     "string", "Model override: haiku, sonnet, opus, inherit",
                     List.of("haiku", "sonnet", "opus", "inherit"), null),
@@ -70,6 +70,18 @@ public final class AgentTool implements Tool {
                 "planModeRequired", new ToolParameterSchema.PropertyDef(
                     "boolean", "Teammate starts in PLAN mode", null, null)),
             List.of("prompt", "description"));
+    }
+
+    /** Resolve the same role for rule matching and execution. Empty means a fork. */
+    public java.util.Optional<String> resolvedRole(Map<String, Object> params) {
+        String role = stringParam(params, "subagent_type");
+        if (role != null && !role.isBlank()) return java.util.Optional.of(role.trim());
+        String team = stringParam(params, "teamName");
+        if (team != null && !team.isBlank() && (services == null || services.options() == null
+                || !Boolean.TRUE.equals(services.options().forkTeammate()))) {
+            return java.util.Optional.of("general-purpose");
+        }
+        return java.util.Optional.empty();
     }
 
     @Override
@@ -99,8 +111,8 @@ public final class AgentTool implements Tool {
             return executeTeamSpawn(params, prompt, description, teamNameParam.trim());
         }
 
-        String subagentType = stringParam(params, "subagent_type");
-        boolean fork = subagentType == null || subagentType.isBlank();
+        String subagentType = resolvedRole(params).orElse(null);
+        boolean fork = subagentType == null;
         boolean runInBackground = Boolean.TRUE.equals(params.get("run_in_background"));
         String nameParam = stringParam(params, "name");
         final String taskName = (nameParam == null || nameParam.isBlank()) ? description : nameParam;
@@ -278,51 +290,23 @@ public final class AgentTool implements Tool {
                     java.util.concurrent.ThreadLocalRandom.current().nextInt());
             }
         }
-        String subagentType = stringParam(params, "subagent_type");
-        boolean forkTeammate = services.options() != null
-            && Boolean.TRUE.equals(services.options().forkTeammate());
+        if ("lead".equalsIgnoreCase(memberName) || team.findMember(memberName).isPresent()) {
+            return ToolResult.error("VALIDATION", "队员名已保留或已存在", memberName);
+        }
+        String subagentType = resolvedRole(params).orElse(null);
         AgentDefinition def;
         List<Message> seed = null;
-        if (subagentType == null || subagentType.isBlank()) {
-            if (forkTeammate) {
-                def = AgentDefinition.forkBase(ForkBoilerplate.format(prompt));
-                seed = ForkMessageBuilder.build(services.parentMessages(), prompt);
-            } else {
-                def = services.catalog().resolve("general-purpose");
-                if (def == null) {
-                    return ToolResult.error("UNKNOWN_TYPE", "缺少 general-purpose 定义", "");
-                }
-            }
+        if (subagentType == null) {
+            def = AgentDefinition.forkBase(ForkBoilerplate.format(prompt));
+            seed = ForkMessageBuilder.build(services.parentMessages(), prompt);
         } else {
-            def = services.catalog().resolve(subagentType.trim());
+            def = services.catalog().resolve(subagentType);
             if (def == null) {
                 return ToolResult.error("UNKNOWN_TYPE", "未知 subagent_type: " + subagentType, "");
             }
         }
         boolean planModeRequired = Boolean.TRUE.equals(params.get("planModeRequired"));
-        if (planModeRequired) {
-            def = new AgentDefinition(
-                def.name(), def.description(), def.tools(), def.disallowedTools(),
-                def.model(), def.maxTurns(),
-                com.lavendercode.core.permission.PermissionMode.PLAN,
-                def.forceBackground(), def.isolation(), def.systemPrompt(), def.source());
-        }
-        // 队员 dontAsk
-        def = new AgentDefinition(
-            def.name(), def.description(), def.tools(), def.disallowedTools(),
-            def.model(), def.maxTurns(),
-            com.lavendercode.core.permission.PermissionMode.DONT_ASK,
-            def.forceBackground(), def.isolation(),
-            (def.systemPrompt() == null ? "" : def.systemPrompt()) + TEAM_APPENDIX,
-            def.source());
-        if (planModeRequired) {
-            // PLAN 优先于 dontAsk：审批前先 plan
-            def = new AgentDefinition(
-                def.name(), def.description(), def.tools(), def.disallowedTools(),
-                def.model(), def.maxTurns(),
-                com.lavendercode.core.permission.PermissionMode.PLAN,
-                def.forceBackground(), def.isolation(), def.systemPrompt(), def.source());
-        }
+        def = def.forTeammate(planModeRequired);
 
         if (services.worktreeManager() == null) {
             return ToolResult.error("WORKTREE_DISABLED", "Team spawn 需要 WorktreeManager", "");
@@ -353,11 +337,10 @@ public final class AgentTool implements Tool {
                 services, defFinal, taskPrompt, seedFinal != null, true,
                 seedFinal, cancelFlag, conversationOut, toolCtx);
             Callable<String> work = () -> {
-                idReady.await(10, java.util.concurrent.TimeUnit.SECONDS);
-                String aid = agentIdRef.get();
-                if (aid == null) {
-                    aid = "unknown";
+                if (!idReady.await(10, TimeUnit.SECONDS) || agentIdRef.get() == null) {
+                    throw new IllegalStateException("队员身份注册未完成");
                 }
+                String aid = agentIdRef.get();
                 com.lavendercode.core.team.TeammateContext.set(
                     new com.lavendercode.core.team.TeammateContext(
                         team.sanitizedName(), memberFinal, aid, false));
@@ -385,17 +368,19 @@ public final class AgentTool implements Tool {
             var backend = new com.lavendercode.core.team.InProcessBackend(services.taskManager());
             var spawnResult = backend.spawn(new com.lavendercode.core.team.SpawnRequest(
                 team.sanitizedName(), memberFinal, "", wt.path(), sessionPaths.sessionRoot(),
-                def.name(), "", prompt, planModeRequired, work));
+                def.name(), "", prompt, planModeRequired, work), cancelFlag);
             String agentId = spawnResult.agentId();
-            agentIdRef.set(agentId);
-            idReady.countDown();
-
-            teamManager.registry().register(memberFinal, agentId);
-            team.addMember(new com.lavendercode.core.team.TeammateInfo(
-                memberFinal, agentId, def.name(), "",
-                wt.path(), wt.branch(),
-                com.lavendercode.core.team.BackendType.IN_PROCESS, "",
-                true, planModeRequired, sessionPaths.sessionRoot()));
+            try {
+                team.addMember(new com.lavendercode.core.team.TeammateInfo(
+                    memberFinal, agentId, def.name(), "",
+                    wt.path(), wt.branch(),
+                    com.lavendercode.core.team.BackendType.IN_PROCESS, "",
+                    true, planModeRequired, sessionPaths.sessionRoot()));
+                teamManager.registry().register(memberFinal, agentId);
+                agentIdRef.set(agentId);
+            } finally {
+                idReady.countDown();
+            }
 
             String json = "{\"memberName\":\"" + memberFinal
                 + "\",\"agentId\":\"" + agentId
@@ -407,16 +392,6 @@ public final class AgentTool implements Tool {
                 e.getMessage() != null ? e.getMessage() : "Team spawn 失败", "");
         }
     }
-
-    private static final String TEAM_APPENDIX = """
-
-        IMPORTANT: You are running as an agent in a team.
-        Just writing a response in text is not visible to others
-        on your team - you MUST use the TeamSendMessage tool.
-        The user interacts primarily with the team lead.
-        Your work is coordinated through the task system
-        and teammate messaging.
-        """;
 
     private static String stringParam(Map<String, Object> params, String key) {
         Object v = params.get(key);

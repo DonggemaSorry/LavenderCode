@@ -2,6 +2,7 @@ package com.lavendercode.chat.terminal;
 
 import org.jline.terminal.Terminal;
 import org.jline.terminal.impl.DumbTerminal;
+import org.jline.utils.NonBlockingReader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * EOF（read() == -1）必须转换为 {@link TerminalInput.Exit}，
@@ -43,5 +47,17 @@ class TerminalKeyReaderEofTest {
 
         assertThat(keyReader.readInput()).isEqualTo(new TerminalInput.Character('a'));
         assertThat(keyReader.readInput()).isInstanceOf(TerminalInput.Exit.class);
+    }
+
+    @Test
+    void eofDuringBracketedPasteStopsReadingWithoutSubmittingPartialText() throws Exception {
+        terminal = mock(Terminal.class);
+        var reader = mock(NonBlockingReader.class);
+        when(terminal.reader()).thenReturn(reader);
+        when(reader.read()).thenReturn(27, (int) 'a', -1)
+            .thenThrow(new AssertionError("read again after EOF"));
+        when(reader.read(anyLong())).thenReturn((int) '[', (int) '2', (int) '0', (int) '0', (int) '~');
+
+        assertThat(new TerminalKeyReader(terminal).readInput()).isInstanceOf(TerminalInput.Exit.class);
     }
 }

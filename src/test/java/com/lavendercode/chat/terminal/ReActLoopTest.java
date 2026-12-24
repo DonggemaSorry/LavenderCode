@@ -33,6 +33,17 @@ class ReActLoopTest {
         ToolRegistry.clear();
     }
 
+    @AfterEach
+    void clearRegistry() {
+        ToolRegistry.clear();
+    }
+
+    private ReActLoop configuredLoop(int maxIterations) {
+        var loop = new ReActLoop(provider, session, batchExec, tokens, maxIterations, 3, null);
+        loop.setConfig(null, ToolRegistry.export());
+        return loop;
+    }
+
     private StreamEventIterator mockIter(StreamEvent... events) {
         var iter = mock(StreamEventIterator.class);
         if (events.length == 0) {
@@ -65,7 +76,7 @@ class ReActLoopTest {
     void shouldStopOnNaturalCompletion_Ac2() {
         var iter1 = mockIter(new StreamEvent.ContentDelta("Done!"), new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(iter1);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.Complete).hasSize(1);
@@ -80,7 +91,7 @@ class ReActLoopTest {
         var iter3 = mockIter(toolCallIter("fake_tool", "fake_tool"));
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2).thenReturn(iter3);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 3, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(3);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.Stopped).hasSize(1);
@@ -96,7 +107,7 @@ class ReActLoopTest {
         var iter3 = mockIter(toolCallIter("fake_tool"));
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2).thenReturn(iter3);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         var stopped = (AgentEvent.Stopped) events.stream().filter(e -> e instanceof AgentEvent.Stopped).findFirst().get();
@@ -110,8 +121,7 @@ class ReActLoopTest {
             readFileRound("c1", "missing.txt"), readFileRound("c2", "missing.txt"),
             readFileRound("c3", "missing.txt"), mockIter(new StreamEvent.StreamComplete())).iterator();
         when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> rounds.next());
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
         loop.run("read a file", events::add);
@@ -135,8 +145,7 @@ class ReActLoopTest {
             readFileRound("c5", "exists.txt"), readFileRound("c6", "other.txt"),
             readFileRound("c7", "other.txt"), mockIter(new StreamEvent.StreamComplete())).iterator();
         when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> rounds.next());
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
         loop.run("read a file", events::add);
@@ -155,7 +164,7 @@ class ReActLoopTest {
     void shouldRecoverFromStreamError_Ac5() {
         var iter1 = mockIter(new StreamEvent.StreamError("fail", 500));
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(iter1);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.Error).hasSize(1);
@@ -167,8 +176,7 @@ class ReActLoopTest {
             new StreamEvent.StreamError("service unavailable", 503));
         var ready = mockIter(new StreamEvent.ContentDelta("done"), new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(unavailable, ready);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
         loop.run("hello", events::add);
@@ -186,8 +194,7 @@ class ReActLoopTest {
         var third = mockIter(new StreamEvent.StreamError("still unavailable", 503));
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(first, second, third)
             .thenThrow(new AssertionError("unexpected fourth request"));
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
         loop.run("hello", events::add);
@@ -198,8 +205,7 @@ class ReActLoopTest {
 
     @Test
     void cancellationTakesPrecedenceOverARetryableStreamError() {
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         var unavailable = mockIter(new StreamEvent.StreamError("unavailable", 503));
         doAnswer(invocation -> {
             loop.cancel();
@@ -216,8 +222,7 @@ class ReActLoopTest {
 
     @Test
     void cancellationBeforeTheWorkerStartsPreventsAnyModelRequest() {
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         var response = mockIter(new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(response);
         List<AgentEvent> events = new ArrayList<>();
@@ -233,6 +238,7 @@ class ReActLoopTest {
     void anUncertainExternalMutationStopsBeforeTheModelCanRepeatIt() {
         Tool tool = mock(Tool.class);
         when(tool.name()).thenReturn("mcp__demo__update");
+        when(tool.parameters()).thenReturn(new ToolParameterSchema("object", Map.of(), List.of()));
         when(tool.execute(any(ToolContext.class), anyMap()))
             .thenReturn(ToolResult.error("MCP_ERROR", "response lost", ""));
         ToolRegistry.register(tool);
@@ -241,8 +247,7 @@ class ReActLoopTest {
             new StreamEvent.StreamComplete());
         var done = mockIter(new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(update, done);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         var progress = new TaskProgress(null, "update it", projectRoot);
         loop.setTaskProgress(progress);
         List<AgentEvent> events = new ArrayList<>();
@@ -267,8 +272,7 @@ class ReActLoopTest {
         var interrupted = mockIter(displayed, new StreamEvent.StreamError("unavailable", 503));
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(interrupted)
             .thenThrow(new AssertionError("a partially displayed response must not be retried"));
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3,
-            com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
         loop.run("hello", events::add);
@@ -291,7 +295,7 @@ class ReActLoopTest {
             new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hello", events::add);
         assertThat(events).filteredOn(e -> e instanceof AgentEvent.RoundStart).hasSize(2);
@@ -311,7 +315,7 @@ class ReActLoopTest {
         var iter2 = mockIter(new StreamEvent.ContentDelta("ok"), new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hi", events::add);
         Set<Class<?>> types = new HashSet<>();
@@ -339,7 +343,7 @@ class ReActLoopTest {
             new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hi", events::add);
         var usageEvents = events.stream().filter(e -> e instanceof AgentEvent.Usage).toList();
@@ -367,7 +371,7 @@ class ReActLoopTest {
             new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList()))
             .thenReturn(iter1).thenReturn(iter2).thenReturn(iter3);
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
         loop.run("hi", events::add);
         var roundStarts = events.stream()
@@ -380,13 +384,17 @@ class ReActLoopTest {
     // AC9 + AC10: cancel during tool execution, history stays legal
     @Test
     void shouldKeepHistoryLegalAfterCancel_Ac9_Ac10() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
         ToolRegistry.register(new Tool() {
             @Override public String name() { return "read_file"; }
             @Override public String description() { return "slow"; }
             @Override public ToolParameterSchema parameters() {
                 return new ToolParameterSchema("object", Map.of(), List.of()); }
             @Override public ToolResult execute(Map<String, Object> p) {
-                try { Thread.sleep(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                started.countDown();
+                try { release.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 return ToolResult.success("slow-ok", "");
             }
             @Override public boolean isReadOnly() { return true; }
@@ -399,15 +407,20 @@ class ReActLoopTest {
             new StreamEvent.StreamComplete());
         when(provider.streamChat(anyList(), any(), anyList())).thenReturn(iter1);
 
-        var loop = new ReActLoop(provider, session, batchExec, tokens, 10, 3, com.lavendercode.core.context.NoOpContextManager.INSTANCE);
+        var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();
 
-        // Run in background, cancel after 200ms
+        // Cancel during execution, independent of the scheduler.
         Thread runThread = new Thread(() -> loop.run("hello", events::add));
         runThread.start();
-        Thread.sleep(200);
-        loop.cancel();
+        try {
+            assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            loop.cancel();
+        } finally {
+            release.countDown();
+        }
         runThread.join(5000);
+        assertThat(runThread.isAlive()).isFalse();
 
         // Verify history is legal
         List<Message> history = session.getHistory();

@@ -34,7 +34,7 @@ class McpIntegrationTest {
     void bootstrapConnectsGoodServerWhileSkippingBadServer() throws Exception {
         Files.createDirectories(userConfigDir);
         String javaBin = yamlPath(McpSessionManagerTest.javaCommand());
-        String classpath = yamlPath(System.getProperty("java.class.path"));
+        String classpath = yamlPath(MockStdioMcpServer.classpath());
         Files.writeString(
             userConfigDir.resolve("config.yaml"),
             """
@@ -92,7 +92,7 @@ class McpIntegrationTest {
 
     private McpServerConfig mockServerConfig(boolean readOnly) {
         Path javaBin = McpSessionManagerTest.javaCommand();
-        String classpath = System.getProperty("java.class.path");
+        String classpath = MockStdioMcpServer.classpath();
         java.util.List<String> args = new java.util.ArrayList<>();
         args.add("-cp");
         args.add(classpath);

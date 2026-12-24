@@ -6,10 +6,14 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Minimal stdio MCP server for tests. Uses newline-delimited JSON-RPC (SDK 1.0 stdio transport).
@@ -18,6 +22,16 @@ public final class MockStdioMcpServer {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private MockStdioMcpServer() {}
+
+    // Only load the test server and Jackson in the subprocess, independent of the test runner.
+    static String classpath() {
+        return Stream.of(MockStdioMcpServer.class, ObjectMapper.class,
+                com.fasterxml.jackson.core.JsonFactory.class, com.fasterxml.jackson.annotation.JsonProperty.class)
+            .map(type -> type.getProtectionDomain().getCodeSource().getLocation())
+            .map(location -> Path.of(java.net.URI.create(location.toExternalForm())).toString())
+            .distinct()
+            .collect(Collectors.joining(File.pathSeparator));
+    }
 
     public static void main(String[] args) throws Exception {
         boolean readOnly = args.length > 0 && "readonly".equals(args[0]);

@@ -18,6 +18,20 @@ class IncomingMailHookTest {
     }
 
     @Test
+    void onlyAnApprovalSentByTheLeadCanReleaseAPlan() {
+        var team = new Team("t", "t", "lead", BackendType.IN_PROCESS, "",
+            java.time.Instant.now(), dir, dir.resolve("config.json"), new java.util.ArrayList<>());
+        var box = new Mailbox(dir);
+        var messages = IncomingMailHook.forTeammate(team, "aid");
+        for (String from : java.util.List.of("peer", "lead")) {
+            box.write("aid", new MailMessage(from, "aid", "plan_approval_response",
+                null, "approved", java.util.Map.of("approve", true), 0, false));
+            assertThat(messages.get()).isPresent();
+            assertThat(PlanApprovalState.consumeApproved()).isEqualTo("lead".equals(from));
+        }
+    }
+
+    @Test
     void pollFormatsUnreadAndMarksRead() {
         Team team = new Team(
             "t", "t", "lead", BackendType.IN_PROCESS, "",

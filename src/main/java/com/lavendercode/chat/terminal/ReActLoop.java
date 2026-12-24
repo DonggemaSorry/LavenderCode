@@ -101,6 +101,8 @@ public class ReActLoop {
             return;
         }
         int iteration = 0;
+        var allowedTools = toolDefs.stream().map(ToolDefinition::name)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
         int unknownStreak = 0;
         int failedRoundStreak = 0;
         List<FailedToolCall> previousFailures = List.of();
@@ -213,9 +215,8 @@ public class ReActLoop {
             if (taskProgress != null) {
                 taskProgress.beforeBatch(result.toolCalls());
             }
-            List<ToolResult> toolResults = taskProgress == null
-                ? batchExecutor.execute(result.toolCalls(), sink, cancelFlag)
-                : batchExecutor.execute(result.toolCalls(), sink, cancelFlag, taskProgress);
+            List<ToolResult> toolResults = batchExecutor.execute(result.toolCalls(), sink, cancelFlag,
+                taskProgress, allowedTools);
             for (int i = 0; i < result.toolCalls().size(); i++) {
                 ToolCall tc = result.toolCalls().get(i);
                 sink.accept(new AgentEvent.ToolResultReady(tc.id(), toolResults.get(i)));

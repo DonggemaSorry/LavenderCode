@@ -18,6 +18,9 @@ public final class TeamTaskListTool extends AbstractTeamTaskTool {
     }
 
     @Override
+    public boolean isReadOnly() { return true; }
+
+    @Override
     public String description() {
         return "List shared team tasks; optional status filter; includes isReady.";
     }
