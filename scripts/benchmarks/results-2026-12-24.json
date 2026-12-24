@@ -1,0 +1,333 @@
+{
+  "createdAt" : "2026-12-24T05:46:02.995818Z",
+  "model" : "deepseek-chat",
+  "requestedRepeats" : 1,
+  "tasks" : [ "clear-session-catalog", "glob-generated-subtrees", "terminal-eof", "retry-limit", "stale-evidence", "unique-edit", "stable-paths", "timeout-units", "utf8-budget", "cancelled-task", "command-alias", "session-ids", "permission-order", "paired-transcript", "compact-trigger" ],
+  "baselines" : [ {
+    "task" : "clear-session-catalog",
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "glob-generated-subtrees",
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "terminal-eof",
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "retry-limit",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "stale-evidence",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "unique-edit",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "stable-paths",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "timeout-units",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "utf8-budget",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "cancelled-task",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "command-alias",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "session-ids",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "permission-order",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "paired-transcript",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "compact-trigger",
+    "revision" : "fixture-v1",
+    "historicalFails" : true,
+    "referencePasses" : true
+  } ],
+  "runs" : [ {
+    "task" : "clear-session-catalog",
+    "repetition" : 1,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "MAX_ITERATIONS",
+    "verdict" : "INCOMPLETE",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" ],
+    "elapsedMillis" : 12105,
+    "rounds" : 12,
+    "inputTokens" : 36822,
+    "outputTokens" : 1375,
+    "toolCalls" : 14,
+    "deniedCalls" : 1
+  }, {
+    "task" : "glob-generated-subtrees",
+    "repetition" : 1,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "OUT_OF_SCOPE",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/core/tool/GlobTool.java" ],
+    "elapsedMillis" : 8192,
+    "rounds" : 8,
+    "inputTokens" : 20450,
+    "outputTokens" : 1591,
+    "toolCalls" : 9,
+    "deniedCalls" : 1
+  }, {
+    "task" : "terminal-eof",
+    "repetition" : 1,
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" ],
+    "elapsedMillis" : 7391,
+    "rounds" : 11,
+    "inputTokens" : 35038,
+    "outputTokens" : 713,
+    "toolCalls" : 10,
+    "deniedCalls" : 0
+  }, {
+    "task" : "retry-limit",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "single-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Retry.java" ],
+    "elapsedMillis" : 2605,
+    "rounds" : 4,
+    "inputTokens" : 3820,
+    "outputTokens" : 241,
+    "toolCalls" : 3,
+    "deniedCalls" : 0
+  }, {
+    "task" : "stale-evidence",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "single-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Evidence.java" ],
+    "elapsedMillis" : 5157,
+    "rounds" : 6,
+    "inputTokens" : 6709,
+    "outputTokens" : 428,
+    "toolCalls" : 7,
+    "deniedCalls" : 0
+  }, {
+    "task" : "unique-edit",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "single-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Edit.java" ],
+    "elapsedMillis" : 7479,
+    "rounds" : 4,
+    "inputTokens" : 4422,
+    "outputTokens" : 380,
+    "toolCalls" : 4,
+    "deniedCalls" : 0
+  }, {
+    "task" : "stable-paths",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "single-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "PathsSeen.java" ],
+    "elapsedMillis" : 5609,
+    "rounds" : 4,
+    "inputTokens" : 3963,
+    "outputTokens" : 287,
+    "toolCalls" : 3,
+    "deniedCalls" : 0
+  }, {
+    "task" : "timeout-units",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "multi-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Budget.java", "Display.java" ],
+    "elapsedMillis" : 8387,
+    "rounds" : 8,
+    "inputTokens" : 9807,
+    "outputTokens" : 798,
+    "toolCalls" : 11,
+    "deniedCalls" : 0
+  }, {
+    "task" : "utf8-budget",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "multi-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Offload.java", "Size.java" ],
+    "elapsedMillis" : 4559,
+    "rounds" : 5,
+    "inputTokens" : 5790,
+    "outputTokens" : 578,
+    "toolCalls" : 8,
+    "deniedCalls" : 0
+  }, {
+    "task" : "cancelled-task",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "multi-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "RetryPolicy.java", "State.java" ],
+    "elapsedMillis" : 3146,
+    "rounds" : 4,
+    "inputTokens" : 4328,
+    "outputTokens" : 466,
+    "toolCalls" : 6,
+    "deniedCalls" : 0
+  }, {
+    "task" : "command-alias",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "multi-file",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Command.java", "Dispatch.java" ],
+    "elapsedMillis" : 4812,
+    "rounds" : 5,
+    "inputTokens" : 5927,
+    "outputTokens" : 589,
+    "toolCalls" : 8,
+    "deniedCalls" : 0
+  }, {
+    "task" : "session-ids",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "contract",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Catalog.java" ],
+    "elapsedMillis" : 5045,
+    "rounds" : 6,
+    "inputTokens" : 7147,
+    "outputTokens" : 504,
+    "toolCalls" : 9,
+    "deniedCalls" : 0
+  }, {
+    "task" : "permission-order",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "contract",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Rules.java" ],
+    "elapsedMillis" : 2928,
+    "rounds" : 3,
+    "inputTokens" : 3056,
+    "outputTokens" : 304,
+    "toolCalls" : 3,
+    "deniedCalls" : 0
+  }, {
+    "task" : "paired-transcript",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "contract",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Pairing.java" ],
+    "elapsedMillis" : 4024,
+    "rounds" : 5,
+    "inputTokens" : 5580,
+    "outputTokens" : 471,
+    "toolCalls" : 6,
+    "deniedCalls" : 0
+  }, {
+    "task" : "compact-trigger",
+    "repetition" : 1,
+    "revision" : "fixture-v1",
+    "category" : "contract",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "Window.java" ],
+    "elapsedMillis" : 4242,
+    "rounds" : 6,
+    "inputTokens" : 6990,
+    "outputTokens" : 558,
+    "toolCalls" : 8,
+    "deniedCalls" : 0
+  } ],
+  "summary" : {
+    "planned" : 15,
+    "attempted" : 15,
+    "passed" : 13,
+    "firstPasses" : 13,
+    "deniedCalls" : 2,
+    "inputTokens" : 159849,
+    "outputTokens" : 9283,
+    "elapsedMillis" : 85681
+  }
+}

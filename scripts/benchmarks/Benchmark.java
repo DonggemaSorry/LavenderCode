@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.FutureTask;
@@ -27,19 +28,40 @@ class Benchmark {
     private static final String BASE = "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96";
     private static final String BEFORE_EOF_FIX = "755dc0ac57b76409a14b321b2be1d3b50ff0e0de";
     private static final String SOURCE_ROOT = "src/main/java/com/lavendercode/";
-    private static final int MAX_ROUNDS = 120;
+    private static final int MAX_ROUNDS = 12;
     private static final int MODEL_TIMEOUT_SECONDS = 180;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern HTTP_STATUS = Pattern.compile("\\bHTTP ([1-5][0-9]{2})\\b");
 
     record Case(String id, String revision, String source, String prompt, String probeClass, String probe) {}
-    record Grade(boolean compiled, boolean passed) {}
+    record Fixture(String id, String category, String prompt, Map<String, String> files, Map<String, String> fixed,
+                   List<String> checks) {}
+    record Task(String id, String revision, String category, String prompt, Map<String, String> files,
+                Map<String, String> fixed, String probeClass, String probe) {
+        String instructions() {
+            var readOnly = new TreeSet<>(files.keySet());
+            readOnly.removeAll(fixed.keySet());
+            return prompt + "\nEdit only these files: " + String.join(", ", fixed.keySet())
+                + (readOnly.isEmpty() ? "" : "\nRead-only contract files: " + String.join(", ", readOnly))
+                + "\nPreserve the existing API. An independent harness runs the acceptance checks.";
+        }
+    }
     record Baseline(String task, String revision, boolean historicalFails, boolean referencePasses) {}
-    record Run(String task, int repetition, String revision, String model, String outcome, boolean gradedPass,
-               List<String> changedPaths, long elapsedMillis, int rounds, int inputTokens, int outputTokens,
-               int approvalRequests) {}
+    record Denial(String tool, String reason) {}
+    record Run(String task, int repetition, String revision, String category, String model, String outcome,
+               String verdict, boolean gradedPass, List<String> changedPaths, long elapsedMillis, int rounds,
+               int inputTokens, int outputTokens, int toolCalls, int deniedCalls, List<Denial> denials,
+               Map<String, String> fileHashes) {
+        Run graded(String result) {
+            return new Run(task, repetition, revision, category, model, outcome, result, "PASS".equals(result),
+                changedPaths, elapsedMillis, rounds, inputTokens, outputTokens, toolCalls, deniedCalls, denials, fileHashes);
+        }
+    }
     record Command(int exit, String output) {}
-    record Report(String createdAt, String model, int requestedRepeats, List<Baseline> baselines, List<Run> runs) {}
+    record Summary(int planned, int attempted, int passed, int firstPasses, int deniedCalls, long inputTokens,
+                   long outputTokens, long elapsedMillis) {}
+    record Report(String createdAt, String model, int requestedRepeats, List<String> tasks, List<Baseline> baselines,
+                  List<Run> runs, Summary summary) {}
 
     private static final List<Case> CASES = List.of(
         new Case("clear-session-catalog", BASE, SOURCE_ROOT + "chat/session/SessionCatalog.java",
@@ -109,91 +131,178 @@ class Benchmark {
     );
 
     public static void main(String[] args) throws Exception {
-        boolean baselineOnly = args.length == 1 && args[0].equals("--baseline");
-        if (!baselineOnly && (args.length != 3 || !args[0].equals("--config"))) {
-            throw new IllegalArgumentException("Use --baseline or --config <config.yaml> <repeats>");
+        var options = new ArrayList<>(List.of(args));
+        String only = null;
+        if (options.size() >= 3 && options.get(options.size() - 2).equals("--case")) {
+            only = options.removeLast();
+            options.removeLast();
         }
-        int repeats = baselineOnly ? 0 : Integer.parseInt(args[2]);
-        if (!baselineOnly && (repeats < 1 || repeats > 5)) {
-            throw new IllegalArgumentException("Repeats must be between 1 and 5");
+        boolean baseline = options.equals(List.of("--baseline"));
+        boolean gradeOnly = options.size() == 2 && options.getFirst().equals("--grade") && only == null;
+        boolean collect = options.size() == 3 && options.getFirst().equals("--collect");
+        if (!baseline && !gradeOnly && !collect && !(options.size() == 3 && options.getFirst().equals("--config"))) {
+            throw new IllegalArgumentException("--baseline | --config <yaml> <repeats> | --collect <yaml> <repeats> "
+                + "[--case <id>] | --grade <result directory>");
         }
         Path repo = Path.of("").toAbsolutePath();
-        String classpath = absoluteClasspath();
-        Path output = Files.createDirectories(repo.resolve("target/benchmark-results"))
-            .resolve(Instant.now().toString().replace(':', '-') + "-" + UUID.randomUUID().toString().substring(0, 8));
-        Files.createDirectory(output);
+        Path output = gradeOnly ? Path.of(args[1]).toAbsolutePath().normalize()
+            : Files.createTempDirectory(Files.createDirectories(repo.resolve("target/benchmark-results")), "run-");
         System.out.println("Benchmark report directory: " + output);
-        LlmConfig config = baselineOnly ? null : benchmarkConfig(Path.of(args[1]));
-        String model = config == null ? "baseline only" : config.providers().getFirst().model();
-        List<Baseline> baselines = new ArrayList<>();
-        List<Run> runs = new ArrayList<>();
-        Map<Case, String> initialSources = new LinkedHashMap<>();
-        for (Case task : CASES) {
-            Command historic = command(repo, List.of("git", "show", task.revision() + ":" + task.source()));
-            if (historic.exit() != 0) throw new IOException("Missing pinned revision for " + task.id());
-            initialSources.put(task, historic.output());
-            Path baseline = seed(output.resolve(task.id() + "-historic"), task, historic.output());
-            Grade old = grade(task, baseline, output.resolve(task.id() + "-grade-historic"), classpath);
-            Grade reference = grade(task, repo, output.resolve(task.id() + "-grade-reference"), classpath);
-            if (!old.compiled() || old.passed() || !reference.passed()) {
-                throw new IllegalStateException("Invalid grading baseline for " + task.id()
-                    + " historic=" + old + " reference=" + reference);
-            }
-            baselines.add(new Baseline(task.id(), task.revision(), true, true));
-            writeReport(output, model, repeats, baselines, runs);
-            System.out.println(task.id() + " historical=FAIL reference=PASS");
+        Report saved = gradeOnly ? JSON.readValue(output.resolve("report.json").toFile(), Report.class) : null;
+        int repeats = baseline ? 0 : gradeOnly ? saved.requestedRepeats() : Integer.parseInt(args[2]);
+        if (!baseline && (repeats < 1 || repeats > 5)) {
+            throw new IllegalArgumentException("Repeats must be between 1 and 5");
         }
-        boolean reachedModel = baselineOnly;
-        for (var entry : initialSources.entrySet()) {
-            Case task = entry.getKey();
-            for (int i = 1; i <= repeats; i++) {
-                String runId = task.id() + "-" + i;
-                Path work = seed(output.resolve(runId), task, entry.getValue());
-                Run run = repair(task, i, work, output.resolve(runId + "-grade"), classpath, entry.getValue(), config);
-                runs.add(run);
-                reachedModel |= !run.outcome().equals("MODEL_ERROR") && !run.outcome().equals("TIMEOUT");
-                writeReport(output, model, repeats, baselines, runs);
-                System.out.printf("%s %s pass=%s input=%d output=%d approvals=%d time_ms=%d%n", runId,
-                    run.outcome(), run.gradedPass(), run.inputTokens(), run.outputTokens(), run.approvalRequests(), run.elapsedMillis());
-                if (run.outcome().equals("TIMEOUT")) break;
+        var selection = gradeOnly ? saved.tasks() : only == null ? List.<String>of() : List.of(only);
+        var tasks = tasks(repo, selection);
+        var config = baseline || gradeOnly ? null : benchmarkConfig(Path.of(args[1]));
+        String model = baseline ? "baseline only" : gradeOnly ? saved.model() : config.providers().getFirst().model();
+        var baselines = new ArrayList<Baseline>();
+        var runs = new ArrayList<Run>();
+        String cp = absoluteClasspath();
+        // Keep subprocess working directories below Windows' path limit, even under a long temp root.
+        Path grading = collect ? null : Files.createDirectory(output.resolve("g-" + UUID.randomUUID().toString().substring(0, 8)));
+        if (!collect) {
+            for (Task task : tasks.values()) {
+                validateBaseline(task, grading, cp);
+                baselines.add(new Baseline(task.id(), task.revision(), true, true));
+                System.out.println(task.id() + " initial=FAIL reference=PASS");
             }
-            if (!runs.isEmpty() && runs.getLast().outcome().equals("TIMEOUT")) break;
         }
-        if (!reachedModel) throw new IllegalStateException("No completed model interaction; see report outcomes");
+        var ids = List.copyOf(tasks.keySet());
+        if (gradeOnly) {
+            var seen = new HashSet<String>();
+            if (saved.runs().stream().anyMatch(run -> run.fileHashes() == null)) {
+                System.out.println("Legacy report: no collection hashes. Only changed paths can be compared.");
+            }
+            for (Run run : saved.runs()) {
+                var task = tasks.get(run.task());
+                if (task == null || !task.revision().equals(run.revision()) || !model.equals(run.model())
+                        || run.repetition() < 1 || run.repetition() > repeats
+                        || !seen.add(run.task() + "-" + run.repetition())) {
+                    throw new IllegalArgumentException("Invalid recorded task or repetition");
+                }
+                runs.add(gradeRun(task, run, output, grading, cp));
+                printRun(runs.getLast());
+            }
+        } else {
+            batch: for (Task task : tasks.values()) {
+                for (int i = 1; i <= repeats; i++) {
+                    Path work = seed(output.resolve(task.id() + "-" + i), task.files());
+                    Run run = repair(task, i, work, config);
+                    runs.add(collect ? run : gradeRun(task, run, output, grading, cp));
+                    writeReport(output, model, repeats, ids, baselines, runs);
+                    printRun(runs.getLast());
+                    // Stop sending tasks after a transport, account or provider failure.
+                    if (run.outcome().startsWith("MODEL_") || run.outcome().equals("TIMEOUT")
+                            || run.outcome().equals("RUNNER_ERROR")) break batch;
+                }
+            }
+        }
+        writeReport(output, model, repeats, ids, baselines, runs);
+        if (!baseline && runs.size() != tasks.size() * repeats) {
+            throw new IllegalStateException("Incomplete benchmark, see report.json for the last recorded outcome");
+        }
+    }
+
+    private static Map<String, Task> tasks(Path repo, List<String> selection) throws Exception {
+        var tasks = new LinkedHashMap<String, Task>();
+        for (Case c : CASES) {
+            if (!selection.isEmpty() && !selection.contains(c.id())) continue;
+            Command historical = command(repo, List.of("git", "show", c.revision() + ":" + c.source()));
+            if (historical.exit() != 0) throw new IOException("Missing pinned revision for " + c.id());
+            tasks.put(c.id(), new Task(c.id(), c.revision(), "history", c.prompt(), Map.of(c.source(), historical.output()),
+                Map.of(c.source(), Files.readString(repo.resolve(c.source()))), c.probeClass(), c.probe()));
+        }
+        var fixtures = JSON.readValue(repo.resolve("scripts/benchmarks/fixtures.json").toFile(), Fixture[].class);
+        for (Fixture f : fixtures) {
+            if (!selection.isEmpty() && !selection.contains(f.id())) continue;
+            if (!f.id().matches("[a-z0-9-]+") || tasks.containsKey(f.id()) || f.fixed().isEmpty() || f.checks().isEmpty()
+                    || !f.files().keySet().containsAll(f.fixed().keySet())
+                    || f.files().keySet().stream().anyMatch(path -> !path.matches("[A-Za-z][A-Za-z0-9]*\\.java"))) {
+                throw new IllegalArgumentException("Invalid fixture " + f.id());
+            }
+            var probe = new StringBuilder("import java.util.*; class AcceptanceProbe {"
+                + "public static void main(String[] args) throws Exception {\n");
+            int index = 0;
+            for (String expression : f.checks()) {
+                probe.append("if (!(").append(expression).append(")) throw new AssertionError(\"check ")
+                    .append(++index).append("\");\n");
+            }
+            tasks.put(f.id(), new Task(f.id(), "fixture-v1", f.category(), f.prompt(), f.files(), f.fixed(),
+                "AcceptanceProbe", probe.append("}}\n").toString()));
+        }
+        if (tasks.isEmpty() || !tasks.keySet().containsAll(selection)) throw new IllegalArgumentException("Unknown case");
+        return tasks;
     }
 
     private static LlmConfig benchmarkConfig(Path path) throws Exception {
         try {
             LlmConfig loaded = ConfigLoader.load(path);
             return new LlmConfig(List.of(loaded.providers().getFirst()),
-                new Options(4096, "Repair the specified source file in the benchmark workspace. Use the available file tools."));
+                new Options(4096, "Repair the specified Java sources in this workspace using the provided file tools. "
+                    + "Use Java 21, no external dependencies. Finish once the edits are saved."));
         } catch (Exception e) {
             throw new IOException("Could not read benchmark provider configuration");
         }
     }
 
-    private static Run repair(Case task, int repetition, Path work, Path grading, String cp,
-                              String initial, LlmConfig config) throws Exception {
+    // Only explicitly seeded files and their parent directories can be shown to a provider.
+    private static PermissionEvaluator permissions(Task task, Path work, Queue<Denial> denials) {
+        var files = new HashSet<Path>();
+        var writable = new HashSet<Path>();
+        var directories = new HashSet<Path>();
+        task.files().keySet().forEach(name -> {
+            Path file = work.resolve(name);
+            files.add(file);
+            if (task.fixed().containsKey(name)) writable.add(file);
+            for (Path dir = file.getParent(); dir != null && dir.startsWith(work); dir = dir.getParent()) {
+                directories.add(dir);
+            }
+        });
+        return (ctx, cancelled) -> {
+            String reason = "INVALID_ARGUMENTS";
+            if (!ctx.parseFailed() && ctx.sandboxPaths().size() == 1) {
+                Path path = ctx.sandboxPaths().getFirst().toAbsolutePath().normalize();
+                boolean allowed = switch (ctx.registryName()) {
+                    case "read_file" -> files.contains(path);
+                    case "search_file", "search_content" -> directories.contains(path);
+                    case "edit_file", "write_file" -> writable.contains(path);
+                    default -> false;
+                };
+                if (allowed) return PermissionOutcome.allow();
+                reason = !path.startsWith(work) ? "OUTSIDE_WORKSPACE"
+                    : files.contains(path) && !writable.contains(path) ? "READ_ONLY_CONTRACT" : "UNLISTED_PATH";
+            }
+            // Do not copy user-supplied paths, file contents or provider errors to the report.
+            denials.add(new Denial(ctx.registryName(), reason));
+            return PermissionOutcome.deny(new PermissionDecision.Deny("BENCHMARK", "Out of scope",
+                "Use only the listed benchmark files"));
+        };
+    }
+
+    private static Run repair(Task task, int repetition, Path work, LlmConfig config) throws Exception {
         ToolRegistry.clear();
         ToolRegistry.register(new ReadFileTool(4000));
         ToolRegistry.register(new GlobTool(200));
         ToolRegistry.register(new GrepTool(200));
         ToolRegistry.register(new EditFileTool());
         ToolRegistry.register(new WriteFileTool());
-        var approvals = new AtomicInteger();
+        var calls = new AtomicInteger();
+        var denials = new java.util.concurrent.ConcurrentLinkedQueue<Denial>();
         var rounds = new AtomicInteger();
         var tokens = new TokenAccumulator();
-        var pipeline = PermissionPipeline.create(PermissionConfig.empty(), () -> PermissionMode.ACCEPT_EDITS,
-            (request, cancelled) -> { approvals.incrementAndGet(); return HitlChoice.DENY; });
         var loop = new ReActLoop(ProviderRegistry.get(config.providers().getFirst().protocol()),
-            new InMemorySessionManager(), new BatchingToolExecutor(30, 30, pipeline, work), tokens,
-            MAX_ROUNDS, 3, NoOpContextManager.INSTANCE);
+            new InMemorySessionManager(), new BatchingToolExecutor(30, 30, permissions(task, work, denials), work),
+            tokens, MAX_ROUNDS, 3, NoOpContextManager.INSTANCE);
         loop.setConfig(config, ToolRegistry.export());
         var repair = new FutureTask<>(() -> {
             var outcome = new java.util.concurrent.atomic.AtomicReference<>("STOPPED");
-            loop.run(task.prompt() + "\nEdit only " + task.source() + ". An independent harness runs the acceptance checks.", event -> {
+            loop.run(task.instructions(), event -> {
                 switch (event) {
                     case AgentEvent.RoundStart ignored -> rounds.incrementAndGet();
+                    case AgentEvent.ToolResultReady ignored -> calls.incrementAndGet();
+                    case AgentEvent.Stopped stopped -> outcome.set(stopped.reason().name());
                     case AgentEvent.Error error -> outcome.set(modelError(error.message()));
                     case AgentEvent.Complete ignored -> outcome.set("COMPLETE");
                     default -> { }
@@ -214,17 +323,9 @@ class Benchmark {
             outcome = "RUNNER_ERROR";
         }
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-        var changed = new TreeSet<String>();
-        Path source = work.resolve(task.source());
-        if (!Files.isRegularFile(source) || !Files.readString(source).equals(initial)) changed.add(task.source());
-        try (var files = Files.walk(work)) {
-            files.filter(Files::isRegularFile).filter(file -> !file.equals(source))
-                .forEach(file -> changed.add(work.relativize(file).toString().replace('\\', '/')));
-        }
-        boolean passed = !outcome.equals("TIMEOUT") && changed.equals(Set.of(task.source()))
-            && grade(task, work, grading, cp).passed();
-        return new Run(task.id(), repetition, task.revision(), config.providers().getFirst().model(), outcome,
-            passed, List.copyOf(changed), elapsed, rounds.get(), tokens.getTotalInput(), tokens.getTotalOutput(), approvals.get());
+        return new Run(task.id(), repetition, task.revision(), task.category(), config.providers().getFirst().model(),
+            outcome, "PENDING", false, changedFiles(task, work), elapsed, rounds.get(), tokens.getTotalInput(),
+            tokens.getTotalOutput(), calls.get(), denials.size(), List.copyOf(denials), fileHashes(task, work));
     }
 
     private static String modelError(String message) {
@@ -243,43 +344,129 @@ class Benchmark {
         return "MODEL_ERROR";
     }
 
-    private static void writeReport(Path directory, String model, int repeats, List<Baseline> baselines, List<Run> runs)
-        throws IOException {
-        JSON.writerWithDefaultPrettyPrinter().writeValue(directory.resolve("report.json").toFile(),
-            new Report(Instant.now().toString(), model, repeats, baselines, runs));
+    private static void printRun(Run run) {
+        System.out.printf("%s-%d %s %s rounds=%d calls=%d denied=%d input=%d output=%d time_ms=%d%n",
+            run.task(), run.repetition(), run.outcome(), run.verdict(), run.rounds(), run.toolCalls(),
+            run.deniedCalls(), run.inputTokens(), run.outputTokens(), run.elapsedMillis());
     }
 
-    private static Path seed(Path dir, Case task, String initial) throws IOException {
-        Path file = dir.resolve(task.source());
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, initial);
+    private static void writeReport(Path directory, String model, int repeats, List<String> tasks,
+                                    List<Baseline> baselines, List<Run> runs) throws IOException {
+        var summary = new Summary(tasks.size() * repeats, runs.size(),
+            (int) runs.stream().filter(Run::gradedPass).count(),
+            (int) runs.stream().filter(r -> r.gradedPass() && r.repetition() == 1).count(),
+            runs.stream().mapToInt(Run::deniedCalls).sum(), runs.stream().mapToLong(Run::inputTokens).sum(),
+            runs.stream().mapToLong(Run::outputTokens).sum(), runs.stream().mapToLong(Run::elapsedMillis).sum());
+        Path tmp = Files.createTempFile(directory, "report-", ".tmp");
+        JSON.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(),
+            new Report(Instant.now().toString(), model, repeats, tasks, baselines, runs, summary));
+        Files.move(tmp, directory.resolve("report.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static Path seed(Path dir, Map<String, String> sources) throws IOException {
+        Files.createDirectory(dir);
+        for (var source : sources.entrySet()) {
+            Path file = dir.resolve(source.getKey());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, source.getValue());
+        }
         return dir;
     }
 
-    private static Grade grade(Case task, Path work, Path validation, String classpath) throws Exception {
+    private static List<String> changedFiles(Task task, Path work) throws IOException {
+        var changed = new TreeSet<String>();
+        for (var source : task.files().entrySet()) {
+            Path file = work.resolve(source.getKey());
+            if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || !Files.readString(file).equals(source.getValue())) changed.add(source.getKey());
+        }
+        try (var files = Files.walk(work)) {
+            for (Path path : files.toList()) {
+                if (Files.isSymbolicLink(path)) throw new IOException("Symlinks not allowed in grading workspace");
+                String name = work.relativize(path).toString().replace('\\', '/');
+                if (Files.isRegularFile(path) && !task.files().containsKey(name)) changed.add(name);
+            }
+        }
+        return List.copyOf(changed);
+    }
+
+    private static Map<String, String> fileHashes(Task task, Path work) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256");
+        var hashes = new TreeMap<String, String>();
+        for (String source : task.files().keySet()) {
+            Path path = work.resolve(source);
+            if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                hashes.put(source, HexFormat.of().formatHex(digest.digest(Files.readAllBytes(path))));
+            }
+        }
+        return hashes;
+    }
+
+    private static void validateBaseline(Task task, Path grading, String cp) throws Exception {
+        var reference = new LinkedHashMap<>(task.files());
+        reference.putAll(task.fixed());
+        var before = seed(grading.resolve(task.id() + "-initial"), task.files());
+        var after = seed(grading.resolve(task.id() + "-reference"), reference);
+        String initial = grade(task, before, grading.resolve(task.id() + "-old"), cp);
+        String fixed = grade(task, after, grading.resolve(task.id() + "-new"), cp);
+        if (!initial.equals("ASSERTION_FAILED") || !fixed.equals("PASS")) {
+            throw new IllegalStateException("Invalid baseline for " + task.id() + " initial=" + initial + " reference=" + fixed);
+        }
+    }
+
+    private static Run gradeRun(Task task, Run run, Path output, Path grading, String cp) throws Exception {
+        if (!run.outcome().equals("COMPLETE")) return run.graded("INCOMPLETE");
+        if (run.deniedCalls() > 0) return run.graded("OUT_OF_SCOPE");
+        String id = run.task() + "-" + run.repetition();
+        Path work = output.resolve(id);
+        if (!Files.isDirectory(work, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return run.graded("WORKSPACE_CHANGED");
+        List<String> changed = changedFiles(task, work);
+        if (!changed.equals(run.changedPaths())
+                || (run.fileHashes() != null && !fileHashes(task, work).equals(run.fileHashes()))) {
+            return run.graded("WORKSPACE_CHANGED");
+        }
+        if (!new HashSet<>(changed).equals(task.fixed().keySet())) return run.graded("WRONG_FILES");
+        return run.graded(grade(task, work, grading.resolve(id + "-check"), cp));
+    }
+
+    private static String grade(Task task, Path work, Path validation, String cp) throws Exception {
         Files.createDirectories(validation);
         String simpleName = task.probeClass().substring(task.probeClass().lastIndexOf('.') + 1);
         Path probe = validation.resolve(simpleName + ".java");
         Files.writeString(probe, task.probe());
         Path classes = Files.createDirectory(validation.resolve("classes"));
-        Command compile = command(validation, List.of(javaTool("javac"), "-encoding", "UTF-8", "--release", "21",
-            "-cp", classpath, "-d", classes.toString(), work.resolve(task.source()).toString(), probe.toString()));
+        String runtimeClasspath = task.category().equals("history") ? classes + File.pathSeparator + cp
+            : classes.toString();
+        var args = new ArrayList<>(List.of(javaTool("javac"), "-proc:none", "-encoding", "UTF-8", "--release", "21",
+            "-cp", runtimeClasspath, "-d", classes.toString(), probe.toString()));
+        task.files().keySet().forEach(path -> args.add(work.resolve(path).toString()));
+        Command compile = command(validation, args);
         if (compile.exit() != 0) {
             Files.writeString(validation.resolve("compile.log"), compile.output());
-            return new Grade(false, false);
+            return compile.exit() == -1 ? "COMPILE_TIMEOUT" : "COMPILE_FAILED";
         }
-        Command check = command(validation, List.of(javaTool("java"), "-cp", classes + File.pathSeparator + classpath, task.probeClass()));
-        if (check.exit() != 0) Files.writeString(validation.resolve("acceptance.log"), check.output());
-        return new Grade(true, check.exit() == 0);
+        Command check = command(validation, List.of(javaTool("java"), "-Xmx128m", "-cp",
+            runtimeClasspath, task.probeClass()));
+        if (check.exit() == 0) return "PASS";
+        Files.writeString(validation.resolve("acceptance.log"), check.output());
+        if (check.exit() == -1) return "ACCEPTANCE_TIMEOUT";
+        return check.output().contains("java.lang.AssertionError") ? "ASSERTION_FAILED" : "RUNTIME_ERROR";
     }
 
     private static Command command(Path directory, List<String> args) throws Exception {
         Process process = new ProcessBuilder(args).directory(directory.toFile()).redirectErrorStream(true).start();
-        var drain = new FutureTask<>(() -> process.getInputStream().readAllBytes());
+        var drain = new FutureTask<>(() -> {
+            try (var input = process.getInputStream()) {
+                byte[] output = input.readNBytes(1024 * 1024);
+                input.transferTo(java.io.OutputStream.nullOutputStream());
+                return output;
+            }
+        });
         Thread.startVirtualThread(drain);
         if (!process.waitFor(30, TimeUnit.SECONDS)) {
             process.destroyForcibly();
-            throw new IOException("Timed out running a local benchmark tool");
+            process.waitFor(5, TimeUnit.SECONDS);
+            return new Command(-1, "Timed out running a local benchmark tool");
         }
         return new Command(process.exitValue(), new String(drain.get(5, TimeUnit.SECONDS), StandardCharsets.UTF_8));
     }

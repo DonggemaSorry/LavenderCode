@@ -1,0 +1,200 @@
+[
+  {
+    "id": "retry-limit",
+    "category": "single-file",
+    "prompt": "Retry.allowed receives the number of attempts already made. Permit exactly attempts 0, 1, 2. Reject invalid negative counters and exhausted budgets.",
+    "files": {
+      "Retry.java": "class Retry { static boolean allowed(int attempts) { return attempts <= 3; } }\n"
+    },
+    "fixed": {
+      "Retry.java": "class Retry { static boolean allowed(int attempts) { return attempts >= 0 && attempts < 3; } }\n"
+    },
+    "checks": [
+      "Retry.allowed(0) && Retry.allowed(1) && Retry.allowed(2)",
+      "!Retry.allowed(3) && !Retry.allowed(-1) && !Retry.allowed(Integer.MAX_VALUE)"
+    ]
+  },
+  {
+    "id": "stale-evidence",
+    "category": "single-file",
+    "prompt": "Checks are valid only if a test was recorded for the current non-negative file revision and passed. A later edit invalidates an old pass. Negative revision means missing.",
+    "files": {
+      "Evidence.java": "class Evidence { static boolean valid(int revision, int tested, boolean passed) { return passed; } }\n"
+    },
+    "fixed": {
+      "Evidence.java": "class Evidence { static boolean valid(int revision, int tested, boolean passed) { return passed && revision >= 0 && revision == tested; } }\n"
+    },
+    "checks": [
+      "Evidence.valid(0,0,true) && Evidence.valid(4,4,true)",
+      "!Evidence.valid(2,1,true) && !Evidence.valid(-1,-1,true) && !Evidence.valid(3,3,false) && !Evidence.valid(2,3,true)"
+    ]
+  },
+  {
+    "id": "unique-edit",
+    "category": "single-file",
+    "prompt": "Replace a non-empty literal target only when it occurs exactly once. If two matches overlap they are still ambiguous. Return the input unchanged on zero matches, empty target, or multiple matches. Inputs are non-null.",
+    "files": {
+      "Edit.java": "class Edit { static String apply(String text, String old, String next) { return text.replace(old,next); } }\n"
+    },
+    "fixed": {
+      "Edit.java": "class Edit { static String apply(String text, String old, String next) { int i=text.indexOf(old); return old.isEmpty() || i<0 || text.lastIndexOf(old)!=i ? text : text.replace(old,next); } }\n"
+    },
+    "checks": [
+      "Edit.apply(\"aaa\",\"aa\",\"z\").equals(\"aaa\")",
+      "Edit.apply(\"a.b\",\".\",\"$\").equals(\"a$b\")",
+      "Edit.apply(\"ab\",\"\",\"x\").equals(\"ab\") && Edit.apply(\"foo\",\"x\",\"a\").equals(\"foo\")",
+      "Edit.apply(\"abcabc\",\"a\",\"\").equals(\"abcabc\")"
+    ]
+  },
+  {
+    "id": "stable-paths",
+    "category": "single-file",
+    "prompt": "Deduplicate non-null paths in first-seen order, preserving case and the caller's list. Return a mutable independent list.",
+    "files": {
+      "PathsSeen.java": "import java.util.*;\nclass PathsSeen { static List<String> unique(List<String> values) { return new ArrayList<>(new TreeSet<>(values)); } }\n"
+    },
+    "fixed": {
+      "PathsSeen.java": "import java.util.*;\nclass PathsSeen { static List<String> unique(List<String> values) { return new ArrayList<>(new LinkedHashSet<>(values)); } }\n"
+    },
+    "checks": [
+      "PathsSeen.unique(List.of(\"z\",\"a\",\"z\",\"A\")).equals(List.of(\"z\",\"a\",\"A\"))",
+      "PathsSeen.unique(List.of()).isEmpty()",
+      "PathsSeen.unique(List.of(\"x\")).add(\"y\")"
+    ]
+  },
+  {
+    "id": "timeout-units",
+    "category": "multi-file",
+    "prompt": "The configuration API takes seconds and stores long milliseconds. Negative input maps to zero. The UI displays full seconds, rounding down for non-negative milliseconds. Fix both conversions without integer overflow.",
+    "files": {
+      "Budget.java": "class Budget { static long millis(int seconds) { return seconds * 1000; } }\n",
+      "Display.java": "class Display { static long seconds(long millis) { return millis / 60; } }\n"
+    },
+    "fixed": {
+      "Budget.java": "class Budget { static long millis(int seconds) { return Math.max(0,seconds)*1000L; } }\n",
+      "Display.java": "class Display { static long seconds(long millis) { return millis / 1000; } }\n"
+    },
+    "checks": [
+      "Budget.millis(-1)==0 && Budget.millis(Integer.MAX_VALUE)==2147483647000L",
+      "Display.seconds(999)==0 && Display.seconds(1999)==1 && Display.seconds(Budget.millis(35))==35"
+    ]
+  },
+  {
+    "id": "utf8-budget",
+    "category": "multi-file",
+    "prompt": "Both the file byte count and the offload decision must use UTF-8 bytes. Offload only when the byte count is strictly greater than the limit. Inputs are non-null and limits non-negative.",
+    "files": {
+      "Size.java": "class Size { static int bytes(String s) { return s.length(); } }\n",
+      "Offload.java": "class Offload { static boolean needed(String text, int limit) { return text.length() >= limit; } }\n"
+    },
+    "fixed": {
+      "Size.java": "class Size { static int bytes(String s) { return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length; } }\n",
+      "Offload.java": "class Offload { static boolean needed(String text, int limit) { return Size.bytes(text)>limit; } }\n"
+    },
+    "checks": [
+      "Size.bytes(\"汉a\")==4 && Size.bytes(\"🌸\")==4",
+      "!Offload.needed(\"abc\",3) && Offload.needed(\"汉\",2) && !Offload.needed(\"\",0) && !Offload.needed(\"🌸\",4)"
+    ]
+  },
+  {
+    "id": "cancelled-task",
+    "category": "multi-file",
+    "prompt": "Correct the task lifecycle in both classes. DONE, FAILED and CANCELLED are terminal. QUEUED and RUNNING are not. Only FAILED jobs are retryable.",
+    "files": {
+      "State.java": "enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED; boolean terminal() { return this == DONE; } }\n",
+      "RetryPolicy.java": "class RetryPolicy { static boolean retry(State s) { return s.terminal(); } }\n"
+    },
+    "fixed": {
+      "State.java": "enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED; boolean terminal() { return this != QUEUED && this != RUNNING; } }\n",
+      "RetryPolicy.java": "class RetryPolicy { static boolean retry(State s) { return s == State.FAILED; } }\n"
+    },
+    "checks": [
+      "State.DONE.terminal() && State.CANCELLED.terminal() && State.FAILED.terminal()",
+      "!State.QUEUED.terminal() && !State.RUNNING.terminal()",
+      "Arrays.stream(State.values()).filter(RetryPolicy::retry).toList().equals(List.of(State.FAILED))"
+    ]
+  },
+  {
+    "id": "command-alias",
+    "category": "multi-file",
+    "prompt": "Canonicalize a command by trimming it, removing one leading slash and folding case with Locale.ROOT. The dispatcher must accept only resume and its alias restore after canonicalization. Inputs are non-null.",
+    "files": {
+      "Command.java": "class Command { static String key(String raw) { return raw.trim(); } }\n",
+      "Dispatch.java": "class Dispatch { static boolean resumes(String raw) { return raw.startsWith(\"res\"); } }\n"
+    },
+    "fixed": {
+      "Command.java": "class Command { static String key(String raw) { return raw.trim().replaceFirst(\"^/\",\"\").toLowerCase(java.util.Locale.ROOT); } }\n",
+      "Dispatch.java": "class Dispatch { static boolean resumes(String raw) { return java.util.Set.of(\"resume\",\"restore\").contains(Command.key(raw)); } }\n"
+    },
+    "checks": [
+      "Command.key(\" /TEST \").equals(\"test\") && Command.key(\"//AB\").equals(\"/ab\")",
+      "Dispatch.resumes(\" /ReStore \") && Dispatch.resumes(\"resume\") && !Dispatch.resumes(\"reset\") && !Dispatch.resumes(\"//resume\")"
+    ]
+  },
+  {
+    "id": "session-ids",
+    "category": "contract",
+    "prompt": "Repair Catalog to accept exactly the two session-id shapes in the read-only IdContract. No substring matching or trailing newline. Null should return false.",
+    "files": {
+      "Catalog.java": "class Catalog { static boolean valid(String id) { return id != null && id.length()==20; } }\n",
+      "IdContract.java": "class IdContract { static final String PATTERN=\"[0-9]{8}-[0-9]{6}-(?:[a-f0-9]{4}|[a-f0-9]{8})\"; }\n"
+    },
+    "fixed": {
+      "Catalog.java": "class Catalog { static boolean valid(String id) { return id != null && id.matches(IdContract.PATTERN); } }\n"
+    },
+    "checks": [
+      "Catalog.valid(\"20261224-091502-abcd\") && Catalog.valid(\"20261224-091502-007fa0be\")",
+      "!Catalog.valid(null) && !Catalog.valid(\"20261224-091502-AAAA\") && !Catalog.valid(\"20261224-091502-aaaaaa\")",
+      "!Catalog.valid(\"20261224-091502-abcd\\n\") && !Catalog.valid(\"x20261224-091502-abcd\")"
+    ]
+  },
+  {
+    "id": "permission-order",
+    "category": "contract",
+    "prompt": "Implement the precedence specified by the read-only Decision contract. An empty or inconclusive set is ASK. The list and its elements are non-null.",
+    "files": {
+      "Rules.java": "import java.util.*;\nclass Rules { static Decision decide(List<Decision> rules) { return rules.isEmpty()?Decision.ALLOW:rules.getFirst(); } }\n",
+      "Decision.java": "// Within one tier, any DENY wins. Otherwise any ALLOW wins. ASK is the fallback.\nenum Decision { ALLOW, DENY, ASK }\n"
+    },
+    "fixed": {
+      "Rules.java": "import java.util.*;\nclass Rules { static Decision decide(List<Decision> rules) { return rules.contains(Decision.DENY)?Decision.DENY:rules.contains(Decision.ALLOW)?Decision.ALLOW:Decision.ASK; } }\n"
+    },
+    "checks": [
+      "Rules.decide(List.of())==Decision.ASK && Rules.decide(List.of(Decision.ASK))==Decision.ASK",
+      "Rules.decide(List.of(Decision.ALLOW,Decision.DENY))==Decision.DENY && Rules.decide(List.of(Decision.ASK,Decision.ALLOW))==Decision.ALLOW"
+    ]
+  },
+  {
+    "id": "paired-transcript",
+    "category": "contract",
+    "prompt": "Complete the validator using the read-only contract. Inputs are lists of non-null IDs. Reject duplicate IDs on either side.",
+    "files": {
+      "Pairing.java": "import java.util.*;\nclass Pairing { static boolean ok(List<String> calls, List<String> replies) { return calls.size()==replies.size(); } }\n",
+      "TranscriptContract.java": "// Batches match iff each ID has exactly one reply. Order is irrelevant. Two empty lists match.\ninterface TranscriptContract {}\n"
+    },
+    "fixed": {
+      "Pairing.java": "import java.util.*;\nclass Pairing { static boolean ok(List<String> calls, List<String> replies) { var ids=new HashSet<>(calls); return ids.size()==calls.size() && calls.size()==replies.size() && ids.equals(new HashSet<>(replies)); } }\n"
+    },
+    "checks": [
+      "Pairing.ok(List.of(\"a\",\"b\"),List.of(\"b\",\"a\")) && Pairing.ok(List.of(),List.of())",
+      "!Pairing.ok(List.of(\"a\",\"a\"),List.of(\"a\",\"a\")) && !Pairing.ok(List.of(\"a\"),List.of(\"b\"))",
+      "!Pairing.ok(List.of(\"a\",\"b\"),List.of(\"a\",\"a\")) && !Pairing.ok(List.of(\"a\"),List.of(\"a\",\"a\"))"
+    ]
+  },
+  {
+    "id": "compact-trigger",
+    "category": "contract",
+    "prompt": "Implement the automatic compaction rule in Window, reusing read-only Limits constants. Use long arithmetic for large positive windows. Inputs are nonnegative.",
+    "files": {
+      "Window.java": "class Window { static boolean compact(long window, long used) { return used > window; } }\n",
+      "Limits.java": "// Compact at or above window minus both reserves, including if usable budget is exhausted.\nclass Limits { static final int OUTPUT=20000, MARGIN=13000; }\n"
+    },
+    "fixed": {
+      "Window.java": "class Window { static boolean compact(long window, long used) { return used >= window - Limits.OUTPUT - Limits.MARGIN; } }\n"
+    },
+    "checks": [
+      "!Window.compact(128000,94999) && Window.compact(128000,95000)",
+      "Window.compact(1000,0) && !Window.compact(5000000000L,100000L) && Window.compact(Long.MAX_VALUE,Long.MAX_VALUE-32000)"
+    ]
+  }
+]
