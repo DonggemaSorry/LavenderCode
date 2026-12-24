@@ -40,9 +40,9 @@ class WriteFileToolTest {
     }
 
     @Test
-    void relativePathIsResolved() {
-        // Relative paths are now resolved against the working directory
-        var r = tool.execute(Map.of("path", "relative.txt", "content", "x"));
+    void relativePathIsResolved() throws Exception {
+        var r = tool.execute(ToolContext.empty().withCwd(dir), Map.of("path", "relative.txt", "content", "x"));
         assertThat(r.success()).isTrue();
+        assertThat(Files.readString(dir.resolve("relative.txt"))).isEqualTo("x");
     }
 }

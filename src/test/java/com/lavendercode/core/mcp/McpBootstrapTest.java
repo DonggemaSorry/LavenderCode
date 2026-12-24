@@ -42,7 +42,7 @@ class McpBootstrapTest {
     void skipsBrokenServerWithoutBlockingGoodServer() throws Exception {
         Files.createDirectories(userConfigDir);
         String javaBin = yamlPath(McpSessionManagerTest.javaCommand());
-        String classpath = yamlPath(System.getProperty("java.class.path"));
+        String classpath = yamlPath(MockStdioMcpServer.classpath());
         Files.writeString(
             userConfigDir.resolve("config.yaml"),
             """
@@ -71,7 +71,7 @@ class McpBootstrapTest {
     private void writeMockConfig(String serverName) throws Exception {
         Files.createDirectories(userConfigDir);
         String javaBin = yamlPath(McpSessionManagerTest.javaCommand());
-        String classpath = yamlPath(System.getProperty("java.class.path"));
+        String classpath = yamlPath(MockStdioMcpServer.classpath());
         Files.writeString(
             userConfigDir.resolve("config.yaml"),
             """

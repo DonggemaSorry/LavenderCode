@@ -55,7 +55,7 @@ final class TerminalKeyReader {
             return new TerminalInput.Scroll(scroll);
         }
         if (esc == CsiKeyDecoder.KEY_BRACKETED_PASTE) {
-            return new TerminalInput.Paste(readBracketedPasteContent());
+            return readBracketedPaste();
         }
         return switch (esc) {
             case 27 -> new TerminalInput.Escape();
@@ -79,10 +79,14 @@ final class TerminalKeyReader {
         }
     }
 
-    private String readBracketedPasteContent() throws IOException {
+    private TerminalInput readBracketedPaste() throws IOException {
         StringBuilder pasted = new StringBuilder();
         while (true) {
             int c = terminal.reader().read();
+            if (c < 0) {
+                // The terminal closed before the paste terminator. Discard the incomplete input.
+                return new TerminalInput.Exit();
+            }
             if (c == 27) {
                 if (isPasteEndMarker()) {
                     break;
@@ -95,11 +99,9 @@ final class TerminalKeyReader {
                 pasted.append('\n');
                 continue;
             }
-            if (c >= 0) {
-                pasted.append((char) c);
-            }
+            pasted.append((char) c);
         }
-        return pasted.toString();
+        return new TerminalInput.Paste(pasted.toString());
     }
 
     private boolean isPasteEndMarker() throws IOException {
