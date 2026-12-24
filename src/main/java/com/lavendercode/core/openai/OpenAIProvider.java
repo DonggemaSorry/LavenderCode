@@ -1,8 +1,6 @@
 package com.lavendercode.core.openai;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.config.ProviderConfig;
@@ -15,7 +13,6 @@ import okhttp3.*;
 
 import java.io.IOException;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 public class OpenAIProvider implements LlmProvider {
@@ -110,7 +107,7 @@ public class OpenAIProvider implements LlmProvider {
                 );
             }
             SseEventReader reader = new SseEventReader(body.byteStream());
-            return new SseStreamEventIterator(reader, response, call, this::parseSseEvent);
+            return new SseStreamEventIterator(reader, response, call, new OpenAIStreamParser());
 
         } catch (IOException e) {
             return new SingleEventIterator(
@@ -169,7 +166,7 @@ public class OpenAIProvider implements LlmProvider {
                 );
             }
             SseEventReader reader = new SseEventReader(body.byteStream());
-            return new SseStreamEventIterator(reader, response, call, this::parseSseEvent);
+            return new SseStreamEventIterator(reader, response, call, new OpenAIStreamParser());
 
         } catch (IOException e) {
             return new SingleEventIterator(
@@ -303,132 +300,6 @@ public class OpenAIProvider implements LlmProvider {
             return mapper.writeValueAsString(params);
         } catch (JsonProcessingException e) {
             return "{}";
-        }
-    }
-
-    private final Map<Integer, ToolAccum> toolAccumulators = new ConcurrentHashMap<>();
-
-    StreamEvent parseSseEvent(String sseData) {
-        if ("[DONE]".equals(sseData.trim())) {
-            return new StreamEvent.StreamComplete();
-        }
-
-        try {
-            JsonNode node = mapper.readTree(sseData);
-            JsonNode error = node.get("error");
-            if (error != null && !error.isNull()) {
-                String message = error.isTextual() ? error.asText()
-                    : error.path("message").asText("OpenAI stream error");
-                int status = "rate_limit_exceeded".equals(error.path("code").asText()) ? 429 : 0;
-                return new StreamEvent.StreamError(message, status);
-            }
-            JsonNode choices = node.get("choices");
-            if (choices == null || choices.isEmpty()) {
-                // Empty choices — check for usage in the final chunk
-                JsonNode usage = node.get("usage");
-                if (usage != null && !usage.isNull() && usage.has("prompt_tokens")) {
-                    int promptTokens = usage.get("prompt_tokens").asInt();
-                    int completionTokens = usage.has("completion_tokens") ? usage.get("completion_tokens").asInt() : 0;
-                    int cachedTokens = 0;
-                    JsonNode details = usage.get("prompt_tokens_details");
-                    if (details != null) cachedTokens = details.path("cached_tokens").asInt(0);
-                    return new StreamEvent.Usage(promptTokens, completionTokens, 0, cachedTokens);
-                }
-                return null;
-            }
-
-            // Check for finish_reason == "tool_calls" -> emit ToolCallEnd for all accumulators
-            JsonNode finishReason = choices.get(0).get("finish_reason");
-            if (finishReason != null && "tool_calls".equals(finishReason.asText())) {
-                // Emit all pending tool call ends (process one per SSE event)
-                var iter = toolAccumulators.entrySet().iterator();
-                if (iter.hasNext()) {
-                    var entry = iter.next();
-                    ToolAccum acc = entry.getValue();
-                    iter.remove();
-                    try {
-                        Map<String, Object> params = mapper.readValue(
-                            acc.jsonBuilder.toString(),
-                            new TypeReference<Map<String, Object>>() {}
-                        );
-                        return new StreamEvent.ToolCallEnd(acc.toolId, acc.toolName, params);
-                    } catch (JsonProcessingException e) {
-                        return new StreamEvent.ToolCallEnd(acc.toolId, acc.toolName, Map.of());
-                    }
-                }
-                // All accumulators processed — don't emit StreamComplete yet,
-                // wait for [DONE] or usage chunk
-                return null;
-            }
-
-            JsonNode delta = choices.get(0).get("delta");
-            if (delta == null) {
-                return null;
-            }
-
-            // Handle tool_calls in delta
-            JsonNode toolCalls = delta.get("tool_calls");
-            if (toolCalls != null && !toolCalls.isNull()) {
-                for (JsonNode tc : toolCalls) {
-                    int index = tc.get("index").asInt();
-                    JsonNode func = tc.get("function");
-                    if (func == null) continue;
-
-                    JsonNode nameNode = func.get("name");
-                    if (nameNode != null && !nameNode.isNull()) {
-                        // First appearance with name -> ToolCallStart
-                        String toolName = nameNode.asText();
-                        // Use the actual tool call ID from the API response
-                        JsonNode idNode = tc.get("id");
-                        String toolId = (idNode != null && !idNode.isNull())
-                            ? idNode.asText()
-                            : ("call_" + index);
-                        // DEBUG:("[DEBUG] SSE ToolCallStart idx=" + index + " id=" + toolId + " name=" + toolName);
-                        toolAccumulators.put(index, new ToolAccum(toolId, toolName));
-                        return new StreamEvent.ToolCallStart(toolId, toolName);
-                    }
-
-                    JsonNode argsNode = func.get("arguments");
-                    if (argsNode != null && !argsNode.isNull()) {
-                        String args = argsNode.asText();
-                        ToolAccum acc = toolAccumulators.get(index);
-                        if (acc != null) {
-                            acc.jsonBuilder.append(args);
-                            return new StreamEvent.ToolCallDelta(acc.toolId, args);
-                        }
-                    }
-                }
-                return null;
-            }
-
-            JsonNode content = delta.get("content");
-            if (content == null || content.isNull() || content.asText().isEmpty()) {
-                // Check for usage (DeepSeek sends usage in the final chunk with finish_reason + empty content)
-                JsonNode usage = node.get("usage");
-                if (usage != null && !usage.isNull() && usage.has("prompt_tokens")) {
-                    int promptTokens = usage.get("prompt_tokens").asInt();
-                    int completionTokens = usage.has("completion_tokens") ? usage.get("completion_tokens").asInt() : 0;
-                    int cachedTokens = 0;
-                    JsonNode details = usage.get("prompt_tokens_details");
-                    if (details != null) cachedTokens = details.path("cached_tokens").asInt(0);
-                    return new StreamEvent.Usage(promptTokens, completionTokens, 0, cachedTokens);
-                }
-                return null;
-            }
-
-            return new StreamEvent.ContentDelta(content.asText());
-        } catch (JsonProcessingException e) {
-            return new StreamEvent.StreamError("Failed to parse SSE event: " + e.getMessage(), 0);
-        }
-    }
-
-    private static class ToolAccum {
-        final String toolId;
-        final String toolName;
-        final StringBuilder jsonBuilder = new StringBuilder();
-        ToolAccum(String toolId, String toolName) {
-            this.toolId = toolId;
-            this.toolName = toolName;
         }
     }
 
