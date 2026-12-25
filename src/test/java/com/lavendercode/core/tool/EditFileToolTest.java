@@ -13,6 +13,24 @@ class EditFileToolTest {
 
     EditFileTool tool = new EditFileTool();
 
+    @Test void multilineEditMatchesReadToolLineEndingsAndPreservesCrlf() throws Exception {
+        var f = dir.resolve("sample.txt");
+        Files.writeString(f, "alpha\r\nbeta\r\ntail");
+        var result = tool.execute(Map.of("path", f.toString(), "old_string", "alpha\nbeta", "new_string", "X\nY"));
+        assertThat(result.success()).isTrue();
+        assertThat(Files.readString(f)).isEqualTo("X\r\nY\r\ntail");
+    }
+
+    @Test void overlappingMatchesAndMissingReplacementNeverWrite() throws Exception {
+        var f = dir.resolve("overlap.txt");
+        Files.writeString(f, "aaa");
+        assertThat(tool.execute(Map.of("path", f.toString(), "old_string", "aa", "new_string", "x"))
+            .errorCategory()).isEqualTo("MULTIPLE_MATCHES");
+        assertThat(tool.execute(Map.of("path", f.toString(), "old_string", "aaa"))
+            .errorCategory()).isEqualTo("INVALID_PARAMETER");
+        assertThat(Files.readString(f)).isEqualTo("aaa");
+    }
+
     @Test
     void uniqueMatchReplaces() throws Exception {
         Path f = dir.resolve("test.txt");

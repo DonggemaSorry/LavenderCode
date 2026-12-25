@@ -339,7 +339,7 @@ public class AnthropicProvider implements LlmProvider {
                     JsonNode usage = node.get("usage");
                     if (usage != null && usage.has("output_tokens")) {
                         int outputTokens = usage.get("output_tokens").asInt();
-                        yield new StreamEvent.Usage(pendingInputTokens, outputTokens,
+                        yield new StreamEvent.Usage(pendingInputTokens + pendingCacheCreation + pendingCacheRead, outputTokens,
                             pendingCacheCreation, pendingCacheRead);
                     }
                     yield null;

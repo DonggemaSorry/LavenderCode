@@ -104,6 +104,8 @@ public class ReActLoop {
         var allowedTools = toolDefs.stream().map(ToolDefinition::name)
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
         int unknownStreak = 0;
+        var guidance = allowedTools.contains("edit_file") || allowedTools.contains("write_file")
+            ? new RepairGuidance() : null;
         int failedRoundStreak = 0;
         List<FailedToolCall> previousFailures = List.of();
 
@@ -144,9 +146,13 @@ public class ReActLoop {
                     sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
                     return;
                 }
+                var history = sessionManager.getHistory();
+                if (guidance != null && iteration > 1) {
+                    history = guidance.forRequest(history, maxIterations - iteration + 1);
+                }
                 StreamEventIterator iter = (promptCtx != null)
-                    ? provider.streamChat(sessionManager.getHistory(), config, toolDefs, promptCtx)
-                    : provider.streamChat(sessionManager.getHistory(), config, toolDefs);
+                    ? provider.streamChat(history, config, toolDefs, promptCtx)
+                    : provider.streamChat(history, config, toolDefs);
                 RoundCollector collector = new RoundCollector(sink);
                 result = collector.consume(iter, cancelFlag);
 
@@ -223,6 +229,7 @@ public class ReActLoop {
             }
 
             contextManager.recordFileReads(result.toolCalls(), toolResults);
+            if (guidance != null) guidance.observe(result.toolCalls(), toolResults);
 
             // 8. Atomic write to history
             sessionManager.addToolMessages(result.toolCalls(), toolResults);
@@ -236,9 +243,11 @@ public class ReActLoop {
                 return; // AC10
             }
 
-            if (taskProgress != null && !taskProgress.unconfirmedOperations().isEmpty()) {
+            if (ToolResult.requiresReview(result.toolCalls(), toolResults)
+                    || (taskProgress != null && !taskProgress.unconfirmedOperations().isEmpty())) {
                 sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.UNCERTAIN_TOOL_EFFECT,
-                    "工具操作结果待核查。确认实际影响后输入 /continue --checked 继续"));
+                    taskProgress == null ? "工具操作结果待核查，请先确认实际影响"
+                        : "工具操作结果待核查。确认实际影响后输入 /continue --checked 继续"));
                 dispatchStopHook(iteration);
                 return;
             }

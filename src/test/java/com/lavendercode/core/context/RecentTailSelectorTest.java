@@ -11,6 +11,22 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RecentTailSelectorTest {
+    @Test void eachTailMessageUsesItsOwnSizeInsteadOfTheWholeSessionAnchor() {
+        var estimator = new TokenEstimator();
+        estimator.replaceAnchor(95000, 0, 0, 3000);
+        var messages = new ArrayList<Message>();
+        for (int i = 0; i < 9; i++) messages.add(new Message(Role.USER, "short-" + i));
+        assertThat(new RecentTailSelector(estimator).select(messages)).isEqualTo(messages);
+    }
+
+    @Test void multiToolResultsAtTheBoundaryStayWithTheirAssistant() {
+        var messages = List.of(new Message(Role.USER, "start"),
+            Message.assistantWithTools(List.of(new ToolCall("a", "read_file", Map.of("path", "a")),
+                new ToolCall("b", "read_file", Map.of("path", "b")))),
+            Message.toolResult("a", ToolResult.success("ok", "first")),
+            Message.toolResult("b", ToolResult.success("ok", "last")));
+        assertThat(new RecentTailSelector(new TokenEstimator()).select(messages)).isEqualTo(messages);
+    }
     @Test
     void selectsAtLeastFiveSmallMessages() {
         TokenEstimator estimator = new TokenEstimator();

@@ -46,6 +46,17 @@ class TaskEvidenceTest {
     }
 
     @Test
+    void timedOutMutationInvalidatesEarlierTestsWithoutClaimingAWrite() {
+        var evidence = new TaskEvidence(workspace);
+        evidence.recordBatch(List.of(
+            new ToolCall("1", "write_file", Map.of("path", "first.txt")),
+            new ToolCall("2", "execute_command", Map.of("command", "mvn test")),
+            new ToolCall("3", "edit_file", Map.of("path", "unknown.txt"))),
+            List.of(ok(), ok(), ToolResult.error("TIMEOUT", "timeout", "")));
+        assertThat(evidence.report()).contains("早于后续修改", "尚未验证").doesNotContain("unknown.txt");
+    }
+
+    @Test
     void aCheckOutsideTheActiveWorkspaceDoesNotVerifyItsEdits() {
         var evidence = new TaskEvidence(workspace);
         evidence.recordBatch(List.of(

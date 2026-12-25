@@ -79,6 +79,27 @@ class SubAgentLoopRunnerTest {
     }
 
     @Test
+    void uncertainWriteStopsSubAgentWithoutReplayingIt() {
+        ToolRegistry.register(new WriteFileTool());
+        var provider = new LlmProvider() {
+            public String protocol() { return "test"; }
+            public StreamEventIterator streamChat(List<Message> history, LlmConfig config) {
+                return eventIterator(new StreamEvent.ToolCallEnd("w", "write_file", Map.of("path", "a", "content", "x")),
+                    new StreamEvent.StreamComplete());
+            }
+        };
+        var n = new java.util.concurrent.atomic.AtomicInteger();
+        var runner = new SubAgentLoopRunner(provider, null, (calls, flag) -> {
+            n.incrementAndGet();
+            return List.of(ToolResult.error("TIMEOUT", "timeout", ""));
+        }, 3);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> runner.runToCompletion(
+            new InMemorySessionManager(), ToolRegistry.export(), "write", new AtomicBoolean()))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("待核查");
+        assertThat(n.get()).isOne();
+    }
+
+    @Test
     void undeclaredToolIsRejectedBeforeDispatch() {
         var provider = new LlmProvider() {
             public String protocol() { return "test"; }

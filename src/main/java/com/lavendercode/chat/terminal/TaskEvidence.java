@@ -58,6 +58,7 @@ final class TaskEvidence {
         for (int i = 0; i < calls.size(); i++) {
             ToolCall call = calls.get(i);
             ToolResult result = results.get(i);
+            if (result.requiresReview(call)) markPriorChecks();
             switch (call.name()) {
                 case "write_file", "edit_file" -> {
                     if (result.success() && call.parameters().get("path") instanceof String path) {

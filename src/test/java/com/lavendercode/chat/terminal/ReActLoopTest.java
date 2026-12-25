@@ -71,6 +71,30 @@ class ReActLoopTest {
         return events.toArray(new StreamEvent[0]);
     }
 
+    @Test void repeatedReadAndLastRoundHintsStayOutOfTheStoredConversation() throws Exception {
+        Files.writeString(projectRoot.resolve("a"), "original");
+        ToolRegistry.register(new ReadFileTool());
+        ToolRegistry.register(new EditFileTool());
+        var first = mockIter(new StreamEvent.ToolCallEnd("1", "read_file", Map.of("path", "a")),
+            new StreamEvent.StreamComplete());
+        var second = mockIter(new StreamEvent.ToolCallEnd("2", "read_file", Map.of("path", "a")),
+            new StreamEvent.StreamComplete());
+        var third = mockIter(new StreamEvent.ToolCallEnd("3", "edit_file",
+            Map.of("path", "a", "old_string", "original", "new_string", "updated")), new StreamEvent.StreamComplete());
+        var done = mockIter(new StreamEvent.ContentDelta("done"), new StreamEvent.StreamComplete());
+        var requests = new ArrayList<List<Message>>();
+        var responses = new ArrayDeque<>(List.of(first, second, third, done));
+        when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(inv -> {
+            requests.add(List.copyOf(inv.getArgument(0)));
+            return responses.removeFirst();
+        });
+        configuredLoop(4).run("edit", e -> {});
+        assertThat(requests.get(2).getLast().content()).contains("重复读取");
+        assertThat(requests.get(3).getLast().content()).contains("最后一轮", "已写入");
+        assertThat(session.getHistory()).noneMatch(m -> m.content() != null && m.content().contains("system-reminder"));
+        assertThat(Files.readString(projectRoot.resolve("a"))).isEqualTo("updated");
+    }
+
     // AC2: natural completion
     @Test
     void shouldStopOnNaturalCompletion_Ac2() {
@@ -232,6 +256,24 @@ class ReActLoopTest {
 
         assertThat(events).containsExactly(new AgentEvent.Stopped(AgentEvent.StopReason.USER_CANCELLED, "用户中断"));
         verify(provider, never()).streamChat(anyList(), any(), anyList());
+    }
+
+    @Test
+    void timeoutStopsWriteReplayEvenWithoutPersistentProgress() {
+        ToolRegistry.register(new WriteFileTool() {
+            @Override public ToolResult execute(ToolContext ctx, Map<String, Object> p) {
+                return ToolResult.error("TIMEOUT", "timed out", "");
+            }
+        });
+        var write = mockIter(new StreamEvent.ToolCallEnd("w", "write_file", Map.of("path", "a", "content", "x")),
+            new StreamEvent.StreamComplete());
+        var next = mockIter(new StreamEvent.StreamComplete());
+        when(provider.streamChat(anyList(), any(), anyList())).thenReturn(write, next);
+        var events = new ArrayList<AgentEvent>();
+        configuredLoop(10).run("write", events::add);
+        assertThat(events).anyMatch(e -> e instanceof AgentEvent.Stopped s
+            && s.reason() == AgentEvent.StopReason.UNCERTAIN_TOOL_EFFECT);
+        verify(provider, times(1)).streamChat(anyList(), any(), anyList());
     }
 
     @Test

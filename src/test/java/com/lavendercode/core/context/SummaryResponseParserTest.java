@@ -4,6 +4,11 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SummaryResponseParserTest {
+    @Test void refusesUnclosedSummaryOrAnalysisOnlyResponse() {
+        assertThat(SummaryResponseParser.extractSummary("<summary>cut off")).isEmpty();
+        assertThat(SummaryResponseParser.extractSummary("<analysis>draft only</analysis>")).isEmpty();
+    }
+
     @Test
     void extractsSummaryDiscardsAnalysis() {
         String raw = "<analysis>draft</analysis><summary>## 1. Intent\ncontent</summary>";

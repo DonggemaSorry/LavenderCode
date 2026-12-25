@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class AgentTool implements Tool {
 
     private final SubAgentServices services;
-    private final ScheduledExecutorService timeoutScheduler;
     private final com.lavendercode.core.team.TeamManager teamManager;
 
     public AgentTool(SubAgentServices services) {
@@ -21,18 +20,8 @@ public final class AgentTool implements Tool {
     }
 
     public AgentTool(SubAgentServices services, com.lavendercode.core.team.TeamManager teamManager) {
-        this(services, teamManager, Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "subagent-timeout");
-            t.setDaemon(true);
-            return t;
-        }));
-    }
-
-    AgentTool(SubAgentServices services, com.lavendercode.core.team.TeamManager teamManager,
-              ScheduledExecutorService timeoutScheduler) {
         this.services = services;
         this.teamManager = teamManager;
-        this.timeoutScheduler = timeoutScheduler;
     }
 
     @Override
@@ -176,8 +165,9 @@ public final class AgentTool implements Tool {
                 services, def, task, fork, false, seed, cancelFlag, conversationOut, ctx);
             ToolResult result = runInlineWithAdopt(work, def, task, description, taskName,
                 cancelFlag, conversationOut);
+            if (!result.success()) return result; // Work may still be exiting. Leave the worktree for inspection.
             var cleanup = mgr.autoCleanup(name);
-            if (cleanup.kept() && result.success()) {
+            if (cleanup.kept()) {
                 String appended = (result.content() == null ? "" : result.content())
                     + "\n[Worktree 保留在 " + cleanup.path() + ",分支 " + cleanup.branch() + "]";
                 return ToolResult.success(description, appended);
@@ -214,57 +204,50 @@ public final class AgentTool implements Tool {
                                           String prompt, String description, String taskName,
                                           AtomicBoolean cancelFlag,
                                           AtomicReference<List<Message>> conversationOut) {
-        CompletableFuture<String> future = CompletableFuture.supplyAsync(() -> {
+        var future = new CompletableFuture<String>();
+        var run = new ForegroundSubAgentTracker.ForegroundRun(
+            description, def, prompt, cancelFlag, future, null, conversationOut);
+        var tracker = services.foregroundTracker();
+        boolean canAdopt = tracker != null && services.taskManager() != null && !"worktree".equals(def.isolation())
+            && (services.options() == null || Boolean.TRUE.equals(services.options().enableSubAgentBackground()));
+        if (canAdopt) tracker.register(run);
+        Thread worker = Thread.startVirtualThread(() -> {
             try {
-                return work.call();
-            } catch (Exception e) {
-                throw new CompletionException(e);
+                future.complete(work.call());
+            } catch (Throwable failure) {
+                future.completeExceptionally(failure);
             }
         });
 
-        ScheduledFuture<?> timeoutFuture = null;
-        if (services.foregroundTracker() != null) {
-            timeoutFuture = timeoutScheduler.schedule(() -> {
-                if (!future.isDone() && services.taskManager() != null) {
-                    services.foregroundTracker().adoptToBackground(services.taskManager(), taskName);
-                }
-            }, SubAgentConstants.AUTO_BACKGROUND_MS, TimeUnit.MILLISECONDS);
-
-            services.foregroundTracker().register(
-                new ForegroundSubAgentTracker.ForegroundRun(
-                    description, def, prompt, cancelFlag, future, timeoutFuture, conversationOut));
-        }
-
         try {
-            String result = future.get(SubAgentConstants.AUTO_BACKGROUND_MS, TimeUnit.MILLISECONDS);
-            if (timeoutFuture != null) {
-                timeoutFuture.cancel(false);
+            // Esc and the automatic handoff must release the same foreground wait exactly once.
+            CompletableFuture.anyOf(future, run.adopted()).get(SubAgentConstants.AUTO_BACKGROUND_MS, TimeUnit.MILLISECONDS);
+            String id = run.adopted().getNow(null);
+            if (id != null) return adopted(description, id, "esc_to_background");
+            return ToolResult.success(description, future.join());
+        } catch (TimeoutException | InterruptedException e) {
+            boolean timeout = e instanceof TimeoutException;
+            if (canAdopt) {
+                if (timeout) tracker.adoptToBackground(run, services.taskManager(), taskName);
+                tracker.clear(run);
             }
-            if (services.foregroundTracker() != null) {
-                services.foregroundTracker().clear();
-            }
-            return ToolResult.success(description, result);
-        } catch (TimeoutException e) {
-            if (services.taskManager() != null && services.foregroundTracker() != null) {
-                String taskId = services.foregroundTracker().adoptToBackground(
-                    services.taskManager(), taskName);
-                if (taskId != null) {
-                    return ToolResult.success(description,
-                        "{\"task_id\":\"" + taskId + "\",\"status\":\"timed_out_to_background\"}");
-                }
-            }
-            return ToolResult.error("TIMEOUT", "子 Agent 执行超时", "");
+            if (!timeout) Thread.currentThread().interrupt();
+            String id = run.adopted().getNow(null);
+            if (id != null) return adopted(description, id, "timed_out_to_background");
+            cancelFlag.set(true);
+            worker.interrupt();
+            return ToolResult.error(timeout ? "TIMEOUT" : "CANCELLED_UNCERTAIN",
+                timeout ? "子 Agent 执行超时，结果待核查" : "子 Agent 被中断，结果待核查", "");
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
             return ToolResult.error("SUBAGENT_ERROR", cause.getMessage(), "");
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            return ToolResult.error("INTERRUPTED", "子 Agent 被中断", "");
         } finally {
-            if (services.foregroundTracker() != null) {
-                services.foregroundTracker().clear();
-            }
+            if (canAdopt) tracker.clear(run);
         }
+    }
+
+    private ToolResult adopted(String description, String id, String status) {
+        return ToolResult.success(description, "{\"task_id\":\"" + id + "\",\"status\":\"" + status + "\"}");
     }
 
     private ToolResult executeTeamSpawn(Map<String, Object> params, String prompt,

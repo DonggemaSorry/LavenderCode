@@ -2,6 +2,8 @@ package com.lavendercode.core.context;
 
 import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.chat.terminal.RoundResult;
+import com.lavendercode.core.provider.Message;
+import com.lavendercode.core.provider.Role;
 import com.lavendercode.core.tool.ToolCall;
 import com.lavendercode.core.tool.ToolDefinition;
 import com.lavendercode.core.tool.ToolResult;
@@ -46,10 +48,8 @@ public final class DefaultContextManager implements ContextManager {
             if (result.success()) {
                 return ManageOutcome.COMPACTED;
             }
-            tokenEstimator.syncCharCount(sessionManager.getHistory());
             return ManageOutcome.SKIPPED;
         }
-        tokenEstimator.syncCharCount(sessionManager.getHistory());
         return ManageOutcome.LAYER1_ONLY;
     }
 
@@ -61,10 +61,12 @@ public final class DefaultContextManager implements ContextManager {
     @Override
     public void onUsage(RoundResult result) {
         if (result.hasError()) return;
-        tokenEstimator.replaceAnchor(
-            result.inputTokens(), result.cacheReadTokens(),
-            result.cacheCreationTokens(), result.outputTokens());
-        tokenEstimator.syncCharCount(sessionManager.getHistory());
+        // Usage already includes the assistant reply. ReActLoop appends it after this callback.
+        var covered = new java.util.ArrayList<>(sessionManager.getHistory());
+        covered.add(result.noTools() ? new Message(Role.ASSISTANT, result.fullText())
+            : Message.assistantWithTools(result.toolCalls()));
+        tokenEstimator.replaceAnchor(result.inputTokens(), 0, 0, result.outputTokens());
+        tokenEstimator.syncCharCount(covered);
     }
 
     @Override

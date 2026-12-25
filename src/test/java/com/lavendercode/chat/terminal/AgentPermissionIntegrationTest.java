@@ -60,6 +60,48 @@ class AgentPermissionIntegrationTest {
         return exec.execute(List.of(new ToolCall("call", name, parameters)), e -> {}, new AtomicBoolean()).getFirst();
     }
 
+    @Test void escAdoptionReleasesForegroundAndTaskStopStillCancelsTheWorker() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var tracker = new com.lavendercode.core.subagent.ForegroundSubAgentTracker();
+        var tasks = new TaskManager();
+        var finished = new CountDownLatch(1);
+        tasks.subscribeDone(ignored -> finished.countDown());
+        var catalog = new AgentCatalog();
+        catalog.loadBuiltinFromClasspath();
+        var provider = new ReplyProvider() {
+            @Override public StreamEventIterator streamChat(List<Message> history, LlmConfig config) {
+                started.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return events(new StreamEvent.ToolCallEnd("w", "write_file", Map.of("path", "x", "content", "late")),
+                    new StreamEvent.StreamComplete());
+            }
+        };
+        var services = new SubAgentServices(catalog, provider, null, root, new com.lavendercode.core.config.Options(),
+            null, (req, flag) -> HitlChoice.ALLOW_ONCE, tasks, null, tracker, List::of);
+        ToolRegistry.register(new AgentTool(services));
+        ToolRegistry.register(new WriteFileTool());
+        var call = new java.util.concurrent.FutureTask<>(() -> call(executor(HitlChoice.ALLOW_ONCE), "Agent",
+            Map.of("description", "fix", "prompt", "work", "subagent_type", "general-purpose")));
+        Thread.startVirtualThread(call);
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            var taskId = tracker.adoptToBackground(tasks, "esc");
+            assertThat(taskId).isNotNull();
+            assertThat(tracker.adoptToBackground(tasks, "duplicate")).isNull();
+            assertThat(call.get(2, TimeUnit.SECONDS).content()).contains(taskId);
+            assertThat(tasks.get(taskId).cancelFlag()).isFalse();
+            tasks.stop(taskId);
+            release.countDown();
+            assertThat(finished.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(tasks.get(taskId).status()).isEqualTo(com.lavendercode.core.task.TaskStatus.CANCELLED);
+            assertThat(root.resolve("x")).doesNotExist();
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test void approvedAgentRunsAndReadOnlyTaskQueriesDoNotAsk() {
         var exec = executor(HitlChoice.ALLOW_ONCE);
         var result = call(exec, "Agent", Map.of("description","inspect files","prompt","inspect","subagent_type","explore"));

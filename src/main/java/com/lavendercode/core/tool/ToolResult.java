@@ -16,4 +16,22 @@ public record ToolResult(boolean success, String summary, String content, String
     public static ToolResult cancelled(String toolName) {
         return new ToolResult(false, "已取消·" + toolName, null, "CANCELLED", "用户中断", null);
     }
+
+    public boolean requiresReview(ToolCall call) {
+        if (success || errorCategory == null) return false;
+        return switch (errorCategory) {
+            case "TIMEOUT", "CANCELLED_UNCERTAIN", "TOOL_ERROR", "SUBAGENT_ERROR", "MCP_ERROR" -> {
+                var tool = ToolRegistry.get(call.name());
+                yield tool == null || !tool.isReadOnly();
+            }
+            default -> false;
+        };
+    }
+
+    public static boolean requiresReview(java.util.List<ToolCall> calls, java.util.List<ToolResult> results) {
+        for (int i = 0; i < calls.size(); i++) {
+            if (results.get(i).requiresReview(calls.get(i))) return true;
+        }
+        return false;
+    }
 }

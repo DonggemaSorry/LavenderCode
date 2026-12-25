@@ -114,6 +114,7 @@ class AnthropicProviderPromptContextTest {
         }
         assertThat(usage).isNotNull();
         assertThat(usage.cacheCreationTokens()).isEqualTo(42);
+        assertThat(usage.inputTokens()).isEqualTo(52);
     }
 
     @Test
@@ -130,6 +131,7 @@ class AnthropicProviderPromptContextTest {
         }
         assertThat(usage).isNotNull();
         assertThat(usage.cacheReadTokens()).isEqualTo(88);
+        assertThat(usage.inputTokens()).isEqualTo(98);
     }
 
     @Test

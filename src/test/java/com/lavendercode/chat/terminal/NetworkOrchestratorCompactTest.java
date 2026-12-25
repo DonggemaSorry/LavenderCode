@@ -87,7 +87,7 @@ class NetworkOrchestratorCompactTest {
 
         RenderEvent event = pollUntil(RenderEvent.AddSystemMessage.class);
         assertThat(event).isNotNull();
-        assertThat(((RenderEvent.AddSystemMessage) event).text()).contains("手动压缩完成");
+        assertThat(((RenderEvent.AddSystemMessage) event).text()).contains("手动压缩完成", "估算", "80000", "30000");
         verify(contextManager).runCompaction(eq(CompactTrigger.MANUAL), anyList());
     }
 }

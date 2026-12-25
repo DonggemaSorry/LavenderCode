@@ -96,7 +96,7 @@ providers:
 | `command_timeout_seconds` | `120` | 命令超时（秒） |
 | `file_operation_timeout_seconds` | `30` | 文件操作超时 |
 | `read_file_max_lines` | `2000` | 读文件行数上限 |
-| `command_output_max_chars` | `30000` | 命令输出截断长度 |
+| `command_output_max_chars` | `30000` | 标准输出和错误输出各自保留的字符数，另加截断标记 |
 | `search_max_results` | `200` | Glob/Grep 结果上限 |
 | `enable_sub_agent_background` | `true` | 子 Agent 后台能力 |
 | `coordinator_mode` | `false` | Coordinator 模式（需环境变量双锁） |
@@ -262,13 +262,31 @@ mcp_servers:
 
 约每 5 轮或用户说「记住」等会触发记忆更新。用 `/memory` 查看，`/resume` 恢复历史会话（约 30 天清理）。
 
-任务结束时会显示文件工具确认的写入和可识别的直接测试命令结果。文件工具再次写入后，之前的验证会标为旧结果。Shell 脚本和外部工具造成的文件变动需要另外核对。
+任务结束时会显示文件工具确认的写入和可识别的直接测试命令结果。文件工具再次写入或出现结果待核查的写操作后，之前的验证会标为旧结果。Shell 脚本和外部工具造成的文件变动需要另外核对。
 
 持久化会话会在对应目录保存 `task-progress.json`。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。若检查点包含结果待确认的操作，先核查实际影响，再输入 `/continue --checked`。直接验证命令明确以非零状态退出时，Agent 可以根据失败结果继续修复。遇到超时或结果丢失等不确定情况时会暂停等待核查。
 
 Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记录的普通文件变更。用 `/export-patch my-task.patch` 导出完整补丁，然后在目标工作树根目录运行 `git apply -p2 my-task.patch`。`/undo` 恢复写入和编辑工具修改的文件，保留任务开始前的文件内容以及 Git 暂存区。相关文件后来又被修改、Git 分支或提交发生变化、或记录不完整时，撤销会被拒绝。
 
 记录覆盖 Git 已跟踪和未被忽略的普通文件，单次快照最多 64 MiB。Shell 等通用工具执行期间观察到的工作树变更可以查看和导出，由用户核对后恢复。Git 提交、暂存区操作和仓库外部副作用需要单独处理。
+
+#### 工具超时、取消和错误处理
+
+任务停止时，调度器会阻止后续调用，通知执行线程中断，并给工具最多 500 毫秒清理资源。内置 `write_file` 和 `edit_file` 在开始修改前检查取消信号和截止时间。已进入系统写入的操作、已发送的远程请求和忽略中断的第三方工具仍可能产生副作用。先核查文件或外部系统，避免直接重试。
+
+| 结果 | 处理方式 |
+|---|---|
+| `CANCELLED` | 执行前取消或只读调用取消 |
+| `CANCELLED_UNCERTAIN` | 已启动的有副作用操作被取消，需确认实际影响 |
+| `TIMEOUT` | 达到时限或工具明确报告超时。写操作超时会暂停当前任务 |
+| `INVALID_PARAMETER` / `PERMISSION_DENIED` | 修正参数或遵守授权范围 |
+| `COMMAND_FAILED` | 命令明确返回非零退出码。可根据直接验证命令的输出继续修复 |
+| `TOOL_ERROR` | 工具发生其他执行错误，保留异常原因。有副作用时先核查 |
+| `SKIPPED_AFTER_UNCERTAIN` | 前一操作结果待核查，本批剩余调用未执行 |
+
+`execute_command` 运行非交互命令，关闭标准输入，并发读取正常输出和错误输出。超出上限后保留开头和结尾，持续读取到流结束。超时或取消时尝试终止可见的子进程和 Shell，已脱离进程树的程序可能仍在运行。**命令日志可能进入模型上下文，请避免输出密钥和其他敏感数据。**
+
+启用编辑工具后，连续重复读取、编辑匹配失败、权限拒绝和临近轮次上限时，主循环会给模型一次临时提示。提示不写入历史，也不会自动批准调用。编辑统一使用 CRLF 的文件时可传入 LF 片段，替换后保留 CRLF。重叠匹配视为不唯一。
 
 ### 5. Hooks
 
@@ -289,7 +307,7 @@ Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。
 
 （Markdown + frontmatter）
 
-用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。前台任务可在超时或按 Esc 后转入后台。`TaskStop` 发出协作式取消请求，阻止后续工具调用。已开始的网络或文件操作可能仍要等待返回，已写入的内容不会自动撤销。
+用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。允许后台执行时，普通前台子 Agent 可按 Esc 转入后台并返回任务 ID。声明 Worktree 隔离的前台任务不自动转交后台。`TaskStop` 发出协作式取消请求，已写入的内容不会自动撤销。
 
 ### 7. Agent Team
 
@@ -334,6 +352,10 @@ Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。
 - `prompt_too_long` 时紧急压缩重试
 - 由 `context_window` 驱动触发频率
 
+上下文大小以模型上次上报的用量为基准，输入包含缓存部分，只计算一次。没有可用基准时按每 3.5 个字符约 1 Token 估算，计入摘要、恢复信息、工具参数和工具结果。压缩完成后按保留内容重新估算。界面单独显示摘要请求上报的输入和输出 Token（含重试），缺失用量会标出。压缩前后估算值的差不能直接当作节省的费用。
+
+近期历史保留完整的工具调用与结果，当前用户请求被挤出尾部时会单独保留。摘要为空、标签截断或流提前结束时，不用该摘要替换历史。
+
 ---
 
 ## 旁路配置与数据目录
@@ -364,15 +386,18 @@ mvn verify
 
 `mvn verify` 会测试并打包。需要从空构建目录验证时，先保存 `target/` 下想保留的评测报告，再运行 `mvn clean verify`。Surefire 的逐类结果在 `target/surefire-reports/`。Windows 上部分符号链接测试会跳过，可在 Linux 或 macOS 的原生文件系统上补跑。
 
-以下命令可在 Windows PowerShell 中单独复跑权限、流解析、文件隔离、终端输入和评测器测试。
+以下命令可在 Windows PowerShell 中单独复跑关键回归测试。
 
 ```powershell
 mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopRunnerTest,ToolFilterTest,OpenAIIntegrationTest,ReadFileToolTest,WriteFileToolTest,BenchmarkTest,SandboxLayerTest,GrepToolTest,WorktreeManagerTest,InputSystemTest,TerminalKeyReaderEofTest" test
+mvn "-Dtest=ToolExecutionSafetyTest,ExecuteCommandToolTest,TaskEvidenceTest,EditFileToolTest,ReActLoopTest,TokenEstimatorTest,RecentTailSelectorTest,CompactionServiceTest,DefaultContextManagerTest,BenchmarkTest" test
 ```
 
 ## 代码修复评测
 
-[评测器](scripts/benchmarks/Benchmark.java) 包含 3 个历史缺陷和 [12 个构造题](scripts/benchmarks/fixtures.json)。构造题包含单文件、多文件与只读契约三组。每题先验证初始代码可编译且触发预期断言，再验证参考实现能通过。历史题需要完整 Git 历史，包含 `1ef8b89` 和 `755dc0a` 两个提交。
+[评测器](scripts/benchmarks/Benchmark.java) 包含 **12 个历史缺陷和 [12 个构造题](scripts/benchmarks/fixtures.json)**。历史题覆盖会话、搜索、终端、权限、命令和跨文件修复等场景。基线要求旧代码可以编译且触发预期断言，参考实现通过同一组检查。请使用包含 `1ef8b89`、`755dc0a`、`6d16369`、`ef73c8e` 和 `7d99c39` 的完整 Git 历史。
+
+**2026-12-25 历史题复测**使用 `deepseek-chat` 对原 3 题各运行 3 次。按原断言通过 4/9，增加无关目录反例后，同一批补丁通过 **3/9**。每题首次通过合计 1/3，没有题目连续三次通过。新增 9 道历史题只做了离线基线验证。[逐题结果、误判与限制](scripts/benchmarks/RESULTS-2026-12-25.md)
 
 **2026-12-24 的一次实测**使用 `deepseek-chat`，每题一次，合计通过 13/15。历史缺陷通过 1/3，构造题通过 12/12，单题耗时中位数 5.045 秒。样本量有限，结果仅适用于本次条件。[逐题记录和失败分析](scripts/benchmarks/RESULTS.md)
 
@@ -384,6 +409,9 @@ mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopR
 $cp = "target/classes;target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar"
 $bench = "scripts/benchmarks/Benchmark.java"
 java --class-path $cp $bench --baseline
+# 列出 12 道历史题，或只校验最初 3 题
+java --class-path $cp $bench --list --suite history
+java --class-path $cp $bench --baseline --suite original-history
 # 缺少 Git 历史时也可单独验证一道构造题
 java --class-path $cp $bench --baseline --case retry-limit
 ```
@@ -395,18 +423,19 @@ java --class-path $cp $bench --baseline --case retry-limit
 **使用前核对配置中的第一个 Provider、端点、样本和费用。** 采集会将任务说明、工具定义和工具返回的样本内容发送给该模型。每次任务最多 12 轮、180 秒，每轮最多生成 4096 Token。一次任务可涉及多次 API 请求。评测器使用独立会话和题目目录，仅提供读写、编辑和搜索工具，限制可见文件与可写目标。
 
 ```powershell
-# 采集全部 15 题，每题一次。仅采集，不编译模型的输出
-java --class-path $cp $bench --collect config.yaml 1
+# 仅采集最初的 3 道历史题，每题一次。默认不编译模型的输出
+java --class-path $cp $bench --collect config.yaml 1 --suite original-history
 
 # 检查输出后，在隔离环境中将下方路径换成采集命令打印的报告目录
 java --class-path $cp $bench --grade "target/benchmark-results/run-实际编号"
 ```
 
-- `--collect`、`--config` 和 `--baseline` 均可追加 `--case <任务 ID>`。两个调用模型的入口允许每题运行 1 到 5 次。`--baseline` 始终离线。
+- `--baseline` 默认离线校验全部 24 题。`--collect` 和 `--config` 为兼容原预算，默认选择最初 3 道历史题及 12 道构造题，允许每题运行 1 到 5 次。三个入口均可追加 `--case <任务 ID>`、`--suite original-history`（原 3 题）或 `--suite history`（12 道历史题）。
+- 可选的 `--compile-feedback` 放在重复次数后、选题参数前。开启后，每次保存成功都用独立 `javac --release 21 -proc:none` 检查题目文件，反馈最多 5 个编译错误位置和代码。不会在反馈阶段运行模型生成的程序，也不会向模型提供隐藏断言。仅在隔离环境里启用，反馈和后续修复可能增加耗时与 Token 消耗。
 - `--grade` 读取同一目录下的 `report.json` 和各题输出，核对变更路径和采集时的文件摘要，重新验证基线、编译并运行验收程序，不再请求模型。缺少文件摘要的旧报告只比较变更路径。请在没有敏感凭据、限制联网和文件访问的环境里执行。Java 子进程的超时和内存限制无法替代操作系统隔离。
 - 兼容入口 `--config config.yaml 1` 会在同一次运行中完成基线、采集和判分，适用于已隔离的受控环境。
 - 仅当模型正常结束、没有触发范围拒绝、修改文件集合符合要求、Java 编译及独立断言都通过时才计为成功。采集阶段的 `PENDING` 表示尚未判分。接口失败或超时会保留已有记录并终止后续采集。
-- 报告在 `target/benchmark-results/<运行目录>/report.json`。查看 `summary.planned`、`attempted`、`passed`、`firstPasses` 以及每题的 `outcome`、`verdict`、变更路径、轮数、工具调用、拒绝次数、Token 和耗时。完整目录还包含样本和编译产物，分享前请检查内容。
+- 报告在 `target/benchmark-results/<运行目录>/report.json`。`summary` 汇总尝试次数、通过次数、首次通过题数和每次都通过的题数（`passedEveryRun`），`groups` 按题型统计。逐题查看 `toolErrors`、`denials`、`compileChecks`、`compileFailures`、轮数、调用、Token 和耗时。复判时使用当前断言并更新报告，若需比较新旧规则，请先复制整个运行目录。分享前请检查样本和编译产物。
 
 ## 项目结构
 

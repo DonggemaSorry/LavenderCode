@@ -1,7 +1,6 @@
 package com.lavendercode.core.tool;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -44,11 +43,7 @@ public class WriteFileTool implements Tool {
         }
 
         try {
-            Path parent = path.getParent();
-            if (parent != null && !Files.exists(parent)) {
-                Files.createDirectories(parent);
-            }
-            Files.writeString(path, content);
+            ctx.writeString(path, content, true);
             String fileName = path.getFileName() != null ? path.getFileName().toString() : pathStr;
             long byteCount = content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             return ToolResult.success("写入 " + byteCount + " 字节·" + fileName, content);

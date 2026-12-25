@@ -19,10 +19,17 @@ public final class ForegroundSubAgentTracker {
         AtomicBoolean cancelFlag,
         CompletableFuture<String> future,
         ScheduledFuture<?> timeoutFuture,
-        AtomicReference<List<Message>> conversationOut
-    ) {}
+        AtomicReference<List<Message>> conversationOut,
+        CompletableFuture<String> adopted
+    ) {
+        public ForegroundRun(String description, AgentDefinition def, String prompt, AtomicBoolean cancelFlag,
+                             CompletableFuture<String> future, ScheduledFuture<?> timeoutFuture,
+                             AtomicReference<List<Message>> conversationOut) {
+            this(description, def, prompt, cancelFlag, future, timeoutFuture, conversationOut, new CompletableFuture<>());
+        }
+    }
 
-    public void register(ForegroundRun run) {
+    public synchronized void register(ForegroundRun run) {
         this.current = run;
     }
 
@@ -35,13 +42,20 @@ public final class ForegroundSubAgentTracker {
         return run != null && run.future() != null && !run.future().isDone();
     }
 
-    public void clear() {
+    public synchronized void clear() {
         current = null;
     }
 
-    public String adoptToBackground(TaskManager taskManager, String name) {
-        ForegroundRun run = current;
-        if (run == null || run.future() == null || run.future().isDone()) {
+    public synchronized void clear(ForegroundRun run) {
+        if (current == run) current = null;
+    }
+
+    public synchronized String adoptToBackground(TaskManager taskManager, String name) {
+        return adoptToBackground(current, taskManager, name);
+    }
+
+    public synchronized String adoptToBackground(ForegroundRun run, TaskManager taskManager, String name) {
+        if (run == null || run != current || run.future() == null || run.future().isDone() || run.cancelFlag().get()) {
             return null;
         }
         if (run.timeoutFuture() != null) {
@@ -61,6 +75,7 @@ public final class ForegroundSubAgentTracker {
             seed,
             run.conversationOut());
         current = null;
+        run.adopted().complete(taskId);
         return taskId;
     }
 }

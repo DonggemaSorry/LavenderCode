@@ -398,18 +398,20 @@ public class NetworkOrchestrator {
             }
             case ContextEvent.Compacted c -> {
                 safePut(new RenderEvent.AddSystemMessage(
-                    "[已压缩,token 从 " + c.tokensBefore() + " 降至 " + c.tokensAfter() + "]"));
+                    "[已压缩，估算 " + c.tokensBefore() + " → " + c.tokensAfter() + " tokens"
+                        + c.summaryUsage().description() + "]"));
                 var payload = HookPayload.builder(HookEvent.PostCompact)
                     .sessionId(handle != null ? handle.sessionId() : "")
                     .cwd(projectRoot)
                     .mode(modeManager.getMode().label())
                     .put("tokens_before", c.tokensBefore())
                     .put("tokens_after", c.tokensAfter())
+                    .put("summary_usage", c.summaryUsage())
                     .build();
                 dispatchHook(HookEvent.PostCompact, payload);
             }
             case ContextEvent.CompactFailed f ->
-                safePut(new RenderEvent.AddSystemMessage("[压缩失败: " + f.reason() + "]"));
+                safePut(new RenderEvent.AddSystemMessage("[压缩失败: " + f.reason() + f.summaryUsage().description() + "]"));
         }
     }
 
@@ -894,9 +896,10 @@ public class NetworkOrchestrator {
             var result = contextManager.runCompaction(CompactTrigger.MANUAL, toolDefs);
             if (result.success()) {
                 safePut(new RenderEvent.AddSystemMessage(
-                    "[手动压缩完成: " + result.tokensBefore() + " → " + result.tokensAfter() + " tokens]"));
+                    "[手动压缩完成，估算 " + result.tokensBefore() + " → " + result.tokensAfter() + " tokens"
+                        + result.summaryUsage().description() + "]"));
             } else if (result.error() != null) {
-                safePut(new RenderEvent.AddSystemMessage("[压缩失败: " + result.error() + "]"));
+                safePut(new RenderEvent.AddSystemMessage("[压缩失败: " + result.error() + result.summaryUsage().description() + "]"));
             }
             safePut(new RenderEvent.FinalizeMessage());
         } finally {

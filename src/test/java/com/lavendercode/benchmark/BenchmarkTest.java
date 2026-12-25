@@ -18,6 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Exercise the same Java source entry point used by contributors, with no external model. */
 class BenchmarkTest {
+    @Test void originalHistorySuiteIsExplicitAndCannotIncludeNewTasksOrFixtures() throws Exception {
+        run("--list", "--suite", "original-history");
+        assertThat(Files.readAllLines(dir.resolve("out.log")).stream().filter(s -> s.startsWith("history ")))
+            .containsExactly("history clear-session-catalog", "history glob-generated-subtrees", "history terminal-eof");
+        run("--list", "--suite", "history");
+        assertThat(Files.readAllLines(dir.resolve("out.log")).stream().filter(s -> s.startsWith("history ")))
+            .hasSize(12).doesNotHaveDuplicates();
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     @TempDir Path dir;
 
@@ -62,6 +71,30 @@ class BenchmarkTest {
             """.formatted(server.url("/")));
     }
 
+    @Test void optionalCompilerFeedbackHelpsRepairWithoutRevealingTestsOrExecutingCandidateCode() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            prepareFiles(server);
+            String correct = "class Retry { static boolean allowed(int n) { return n >= 0 && n < 3; } }";
+            server.enqueue(call("Retry.java", correct.replace("n < 3", "n < ")));
+            server.enqueue(call("Retry.java", correct));
+            server.enqueue(new MockResponse().setBody("data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n"));
+            run("--collect", "local.yaml", "1", "--compile-feedback", "--case", "retry-limit");
+            assertThat(server.getRequestCount()).isEqualTo(3);
+            server.takeRequest();
+            var failed = server.takeRequest().getBody().readUtf8();
+            assertThat(failed).contains("compiler.err.", "Retry.java:1:")
+                .doesNotContain("AcceptanceProbe", "fixture-secret", dir.toString());
+            assertThat(server.takeRequest().getBody().readUtf8()).contains("Compilation passed", "Tests were not run");
+            try (var files = Files.walk(dir.resolve("target/benchmark-results"))) {
+                var report = JSON.readTree(files.filter(p -> p.endsWith("report.json")).findFirst().orElseThrow().toFile());
+                assertThat(report.at("/runs/0/verdict").asText()).isEqualTo("PENDING");
+                assertThat(report.at("/runs/0/compileChecks").asInt()).isEqualTo(2);
+                assertThat(report.at("/runs/0/compileFailures").asInt()).isEqualTo(1);
+            }
+        }
+    }
+
     @Test void collectDefersExecutionAndGradeDetectsEditsToTheSameFile() throws Exception {
         String correct = "class Retry { static boolean allowed(int n) { return n >= 0 && n < 3; } }";
         String done = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n";
@@ -74,6 +107,9 @@ class BenchmarkTest {
             server.enqueue(new MockResponse().setBody(done));
             run("--collect", "local.yaml", "2", "--case", "retry-limit");
             assertThat(server.getRequestCount()).isEqualTo(4);
+            String prompt = server.takeRequest().getBody().readUtf8();
+            assertThat(prompt).contains("Retry.java", "12 rounds", "no other files", "line numbers")
+                .doesNotContain("AcceptanceProbe", correct, "fixture-secret");
         }
         Path report;
         try (var files = Files.walk(dir.resolve("target/benchmark-results"))) {
@@ -88,6 +124,8 @@ class BenchmarkTest {
         assertThat(graded.at("/runs/0/verdict").asText()).isEqualTo("PASS");
         assertThat(graded.at("/runs/1/verdict").asText()).isEqualTo("WORKSPACE_CHANGED");
         assertThat(graded.at("/summary/passed").asInt()).isEqualTo(1);
+        assertThat(graded.at("/groups/single-file/attempted").asInt()).isEqualTo(2);
+        assertThat(graded.at("/groups/single-file/passed").asInt()).isEqualTo(1);
     }
 
     @Test void validatesBaselineAndGradesOnlyCompleteInScopeModelWork() throws Exception {
@@ -118,6 +156,7 @@ class BenchmarkTest {
                 assertThat(runs.get(1).path("deniedCalls").asInt()).isEqualTo(1);
                 assertThat(runs.get(1).at("/denials/0/tool").asText()).isEqualTo("write_file");
                 assertThat(runs.get(1).at("/denials/0/reason").asText()).isEqualTo("OUTSIDE_WORKSPACE");
+                assertThat(runs.get(1).at("/toolErrors/PERMISSION_DENIED").asInt()).isEqualTo(1);
                 assertThat(report).doesNotContain("forbidden.txt");
                 assertThat(runs.get(1).path("gradedPass").asBoolean()).isFalse();
                 assertThat(runs.get(2).path("outcome").asText()).isEqualTo("MODEL_HTTP_400");

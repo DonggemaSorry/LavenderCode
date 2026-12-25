@@ -12,6 +12,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class DefaultContextManagerTest {
+    @Test void repeatedThresholdChecksDoNotDiscardNewMessagesOrDoubleCountCachedInput() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("start");
+        var estimator = new TokenEstimator();
+        var manager = buildManager(sm, mock(Layer1Offloader.class), mock(CompactionService.class), estimator, 128_000);
+        manager.onUsage(new com.lavendercode.chat.terminal.RoundResult("", List.of(), 300, 0, 0, 170, null));
+        assertThat(estimator.getAnchorTotal()).isEqualTo(300);
+        sm.addUserMessage("x".repeat(350));
+        manager.manageContext(CompactTrigger.AUTO, List.of());
+        assertThat(estimator.estimateMessages(sm.getHistory())).isEqualTo(400);
+    }
     @TempDir
     Path projectRoot;
 

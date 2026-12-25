@@ -15,7 +15,8 @@ public class EditFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Replaces a uniquely matched text fragment in a file. old_string must match exactly once.";
+        return "Replace one exact, unique snippet. Preserve indentation and omit read_file line numbers. "
+            + "Use a short surrounding context if the fragment is ambiguous.";
     }
 
     @Override
@@ -46,17 +47,25 @@ public class EditFileTool implements Tool {
         if (oldStr == null || oldStr.isEmpty()) {
             return ToolResult.error("INVALID_PARAMETER", "old_string 为空", "old_string is null or empty");
         }
+        if (newStr == null) {
+            return ToolResult.error("INVALID_PARAMETER", "缺少 new_string", "new_string is null");
+        }
         if (!Files.exists(path)) {
             return ToolResult.error("FILE_NOT_FOUND", "文件不存在·" + pathStr, pathStr);
         }
 
         try {
             String content = Files.readString(path);
+            // read_file displays LF regardless of storage. Only adapt a uniformly CRLF file.
+            if (content.contains("\r\n") && !content.replace("\r\n", "").contains("\n")) {
+                oldStr = oldStr.replace("\r\n", "\n").replace("\n", "\r\n");
+                newStr = newStr.replace("\r\n", "\n").replace("\n", "\r\n");
+            }
             List<Integer> positions = new ArrayList<>();
             int idx = 0;
             while ((idx = content.indexOf(oldStr, idx)) != -1) {
                 positions.add(idx);
-                idx += oldStr.length();
+                idx++; // Overlapping occurrences are ambiguous too.
             }
 
             if (positions.isEmpty()) {
@@ -70,7 +79,7 @@ public class EditFileTool implements Tool {
                 String result = content.substring(0, positions.get(0))
                     + newStr
                     + content.substring(positions.get(0) + oldStr.length());
-                Files.writeString(path, result);
+                ctx.writeString(path, result, false);
                 String fileName = path.getFileName() != null ? path.getFileName().toString() : pathStr;
                 return ToolResult.success("替换 1 处·" + fileName, "替换成功");
             }

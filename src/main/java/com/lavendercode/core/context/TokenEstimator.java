@@ -25,19 +25,36 @@ public final class TokenEstimator {
     }
 
     public int estimateMessages(List<Message> history) {
-        int deltaChars = Math.max(0, totalChars(history) - anchoredCharCount);
-        return anchor.totalTokens()
-            + (int) Math.ceil(deltaChars / ContextConstants.ESTIMATE_CHARS_PER_TOKEN);
+        int chars = totalChars(history);
+        int known = anchor.totalTokens();
+        if (known <= 0 || chars < anchoredCharCount) return estimateChars(chars);
+        return known + estimateChars(chars - anchoredCharCount);
+    }
+
+    int estimateUnanchored(List<Message> messages) {
+        return estimateChars(totalChars(messages));
+    }
+
+    private static int estimateChars(int count) {
+        return (int) Math.ceil(count / ContextConstants.ESTIMATE_CHARS_PER_TOKEN);
     }
 
     public void syncCharCount(List<Message> history) {
-        this.anchoredCharCount = totalChars(history);
+        this.anchoredCharCount = anchor.totalTokens() > 0 ? totalChars(history) : 0;
     }
 
     private static int totalChars(List<Message> history) {
         int sum = 0;
         for (Message m : history) {
             if (m.content() != null) sum += m.content().length();
+            if (m.toolCallId() != null) sum += m.toolCallId().length();
+            if (m.toolCalls() != null) {
+                for (var call : m.toolCalls()) {
+                    if (call.id() != null) sum += call.id().length();
+                    if (call.name() != null) sum += call.name().length();
+                    if (call.parameters() != null) sum += call.parameters().toString().length();
+                }
+            }
             if (m.toolResults() != null) {
                 for (var tr : m.toolResults()) {
                     if (tr.content() != null) sum += tr.content().length();

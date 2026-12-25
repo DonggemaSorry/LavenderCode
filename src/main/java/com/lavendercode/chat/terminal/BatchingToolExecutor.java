@@ -74,7 +74,7 @@ public class BatchingToolExecutor {
                     ? ToolResult.error("PERMISSION_DENIED", "当前会话未开放该工具", tc.name())
                     : executeOne(tc, cancelFlag, progress);
                 results.add(result);
-                if (progress != null && progress.hasUncertainSideEffect(tc, result)) {
+                if (result.requiresReview(tc) || (progress != null && progress.hasUncertainSideEffect(tc, result))) {
                     while (results.size() < calls.size()) {
                         results.add(ToolResult.error("SKIPPED_AFTER_UNCERTAIN", "前一项操作结果待核查，本项未执行", ""));
                     }
@@ -99,11 +99,16 @@ public class BatchingToolExecutor {
                 .map(tc -> executor.submit(() -> caller.run(() -> executeOne(tc, cancelFlag, null))))
                 .toList();
             List<ToolResult> results = new ArrayList<>();
-            for (Future<ToolResult> f : futures) {
+            for (int i = 0; i < futures.size(); i++) {
                 try {
-                    results.add(f.get());
-                } catch (Exception e) {
-                    results.add(ToolResult.error("EXEC_ERROR", e.getMessage(), ""));
+                    results.add(futures.get(i).get());
+                } catch (InterruptedException e) {
+                    cancelFlag.set(true);
+                    futures.forEach(f -> f.cancel(true));
+                    Thread.currentThread().interrupt();
+                    for (; i < batch.size(); i++) results.add(ToolResult.cancelled(batch.get(i).name()));
+                } catch (ExecutionException e) {
+                    results.add(ToolResult.error("TOOL_ERROR", "工具执行失败", e.getMessage()));
                 }
             }
             return results;
@@ -156,6 +161,7 @@ public class BatchingToolExecutor {
 
         ToolCallContext ctx = ToolMetadata.from(tc, projectRoot, toolContext);
         PermissionOutcome outcome = pipeline.evaluate(ctx, cancelFlag);
+        if (cancelFlag.get()) return ToolResult.cancelled(tc.name());
         if (outcome.denied()) {
             PermissionDecision.Deny deny = outcome.deny();
             return ToolResult.error(
@@ -171,10 +177,8 @@ public class BatchingToolExecutor {
             try {
                 var caller = Caller.capture();
                 result = cancelFlag.get() ? ToolResult.cancelled(tc.name())
-                    : CompletableFuture.supplyAsync(() -> caller.run(() -> tool.execute(toolContext, tc.parameters())))
-                        .orTimeout(timeout, TimeUnit.SECONDS)
-                        .exceptionally(ex -> ToolResult.error("TIMEOUT", "超时·" + tc.name(), ex.getMessage()))
-                        .get();
+                    : ToolExecution.run(tool, toolContext, cancelFlag, timeout,
+                        scoped -> caller.run(() -> tool.execute(scoped, tc.parameters())));
             } finally {
                 if (recording) progress.afterTool(result);
             }

@@ -6,7 +6,6 @@ import com.lavendercode.core.provider.*;
 import com.lavendercode.core.tool.ToolDefinition;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 public final class CompactionService {
@@ -63,47 +62,53 @@ public final class CompactionService {
                     : "正在压缩上下文..."));
         }
 
+        List<StreamEvent.Usage> attempts = new ArrayList<>();
         try {
             List<Message> history = sessionManager.getHistory();
-            String summaryText = requestSummary(history, trigger);
+            String summaryText = requestSummary(history, attempts);
             String parsed = SummaryResponseParser.extractSummary(summaryText);
+            if (parsed.isBlank()) throw new CompactionException("摘要为空，保留原上下文");
 
             List<Message> tail = tailSelector.select(history);
             List<Message> newHistory = new ArrayList<>();
             newHistory.add(new Message(Role.USER, "## Conversation Summary\n" + parsed));
             newHistory.addAll(recoveryBuilder.build(toolDefs));
+            // A long sequence of tool calls can push the active user request entirely out of the tail.
+            if (tail.stream().noneMatch(m -> m.role() == Role.USER)) {
+                history.reversed().stream().filter(m -> m.role() == Role.USER).findFirst().ifPresent(newHistory::add);
+            }
             newHistory.addAll(tail);
+            int tokensAfter = tokenEstimator.estimateUnanchored(newHistory);
+            var usage = SummaryUsage.total(attempts);
             sessionManager.replaceHistory(newHistory);
-
             tokenEstimator.resetAnchor();
-            tokenEstimator.syncCharCount(newHistory);
-            int tokensAfter = tokenEstimator.estimateMessages(newHistory);
 
             if (trigger == CompactTrigger.AUTO) {
                 circuitBreaker.recordSuccess();
             }
             if (trigger != CompactTrigger.MANUAL) {
-                eventSink.accept(new ContextEvent.Compacted(tokensBefore, tokensAfter));
+                eventSink.accept(new ContextEvent.Compacted(tokensBefore, tokensAfter, usage));
             }
-            return CompactResult.ok(tokensBefore, tokensAfter);
+            return new CompactResult(true, tokensBefore, tokensAfter, null, usage);
         } catch (CompactionException e) {
+            var usage = SummaryUsage.total(attempts);
             if (trigger == CompactTrigger.AUTO) {
                 circuitBreaker.recordFailure();
             }
             if (trigger != CompactTrigger.MANUAL) {
-                eventSink.accept(new ContextEvent.CompactFailed(e.getMessage()));
+                eventSink.accept(new ContextEvent.CompactFailed(e.getMessage(), usage));
             }
-            return CompactResult.fail(tokensBefore, e.getMessage());
+            return new CompactResult(false, tokensBefore, tokensBefore, e.getMessage(), usage);
         }
     }
 
-    private String requestSummary(List<Message> history, CompactTrigger trigger) {
+    private String requestSummary(List<Message> history, List<StreamEvent.Usage> attempts) {
         List<List<Message>> groups = MessageGroupDropper.group(history);
         int ptlAttempts = 0;
 
         while (true) {
             List<Message> input = buildSummaryInput(MessageGroupDropper.flatten(groups));
-            SummaryStreamResult result = streamSummary(input);
+            SummaryStreamResult result = streamSummary(input, attempts);
 
             if (result.error == null) {
                 return result.text;
@@ -133,15 +138,16 @@ public final class CompactionService {
         return messages;
     }
 
-    private SummaryStreamResult streamSummary(List<Message> messages) {
+    private SummaryStreamResult streamSummary(List<Message> messages, List<StreamEvent.Usage> attempts) {
         StringBuilder text = new StringBuilder();
         StreamEventIterator iter = provider.streamChat(messages, config, List.of());
-        AtomicBoolean cancel = new AtomicBoolean(false);
+        StreamEvent.Usage usage = null;
         try {
             while (iter.hasNext()) {
                 StreamEvent se = iter.next();
                 switch (se) {
                     case StreamEvent.ContentDelta cd -> text.append(cd.text());
+                    case StreamEvent.Usage u -> usage = u;
                     case StreamEvent.StreamError err -> {
                         return new SummaryStreamResult(text.toString(), err.message(), err.statusCode());
                     }
@@ -152,9 +158,10 @@ public final class CompactionService {
                 }
             }
         } finally {
+            attempts.add(usage);
             iter.close();
         }
-        return new SummaryStreamResult(text.toString(), null, 0);
+        throw new CompactionException("摘要流提前结束，保留原上下文");
     }
 
     private record SummaryStreamResult(String text, String error, int statusCode) {}

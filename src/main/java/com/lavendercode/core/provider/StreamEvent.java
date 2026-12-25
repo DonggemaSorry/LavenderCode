@@ -40,6 +40,7 @@ public sealed interface StreamEvent
             };
         }
     }
+    /** inputTokens is the full input, including both cache counters. */
     record Usage(int inputTokens, int outputTokens,
                  int cacheCreationTokens, int cacheReadTokens) implements StreamEvent {
         public Usage(int inputTokens, int outputTokens) {

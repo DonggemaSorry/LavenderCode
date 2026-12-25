@@ -98,6 +98,9 @@ public final class SubAgentLoopRunner {
                     : ToolResult.error("PERMISSION_DENIED", "工具未向当前子 Agent 开放", call.name()))
                 .toList();
             session.addToolMessages(result.toolCalls(), toolResults);
+            if (ToolResult.requiresReview(result.toolCalls(), toolResults)) {
+                throw new IllegalStateException("子 Agent 工具操作结果待核查，已停止执行");
+            }
 
             if (cancelFlag.get()) {
                 break;

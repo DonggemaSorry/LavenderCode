@@ -1,0 +1,268 @@
+{
+  "createdAt" : "2026-12-25T05:45:53.221928800Z",
+  "model" : "deepseek-chat",
+  "requestedRepeats" : 3,
+  "tasks" : [ "clear-session-catalog", "glob-generated-subtrees", "terminal-eof" ],
+  "baselines" : [ {
+    "task" : "clear-session-catalog",
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "glob-generated-subtrees",
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "historicalFails" : true,
+    "referencePasses" : true
+  }, {
+    "task" : "terminal-eof",
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "historicalFails" : true,
+    "referencePasses" : true
+  } ],
+  "runs" : [ {
+    "task" : "clear-session-catalog",
+    "repetition" : 1,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "ASSERTION_FAILED",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" ],
+    "elapsedMillis" : 8925,
+    "rounds" : 10,
+    "inputTokens" : 27866,
+    "outputTokens" : 1328,
+    "toolCalls" : 9,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" : "f0107be757e20cfe57b02918244fd533102ae656164a7b21c7fabaa75f244670"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "clear-session-catalog",
+    "repetition" : 2,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "ASSERTION_FAILED",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" ],
+    "elapsedMillis" : 6815,
+    "rounds" : 7,
+    "inputTokens" : 17001,
+    "outputTokens" : 901,
+    "toolCalls" : 7,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" : "0dcecc3a6ab4da8880a384fa5bcb1b6b5ad52e81a9cb41a609b411be454d47ab"
+    },
+    "toolErrors" : {
+      "NO_MATCH" : 1
+    },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "clear-session-catalog",
+    "repetition" : 3,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "ASSERTION_FAILED",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" ],
+    "elapsedMillis" : 7201,
+    "rounds" : 8,
+    "inputTokens" : 20088,
+    "outputTokens" : 1057,
+    "toolCalls" : 7,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/session/SessionCatalog.java" : "e37c7b5b61e4c40493fc28227370178564a98c344204770bb86d989d97150e21"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "glob-generated-subtrees",
+    "repetition" : 1,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "COMPILE_FAILED",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/core/tool/GlobTool.java" ],
+    "elapsedMillis" : 16114,
+    "rounds" : 12,
+    "inputTokens" : 46864,
+    "outputTokens" : 3444,
+    "toolCalls" : 11,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/core/tool/GlobTool.java" : "51d7d14120969181e6bdeb50898c260ca3fd5d902f324e6859f73901b47e4604"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "glob-generated-subtrees",
+    "repetition" : 2,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "ASSERTION_FAILED",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/core/tool/GlobTool.java" ],
+    "elapsedMillis" : 12536,
+    "rounds" : 12,
+    "inputTokens" : 43823,
+    "outputTokens" : 2465,
+    "toolCalls" : 11,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/core/tool/GlobTool.java" : "7b75a67c0a2090f2e93a53eefd5a19cda701860927079e4ca5a51c9bbb8c880a"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "glob-generated-subtrees",
+    "repetition" : 3,
+    "revision" : "1ef8b8987adef38dd30dd8a4e3fb363759ae9a96",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "src/main/java/com/lavendercode/core/tool/GlobTool.java" ],
+    "elapsedMillis" : 7274,
+    "rounds" : 8,
+    "inputTokens" : 22004,
+    "outputTokens" : 1168,
+    "toolCalls" : 7,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/core/tool/GlobTool.java" : "42e0b70d03fddcad7afbe305208e4f8fd2fd58362c5c0913fc611eb6253563ad"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "terminal-eof",
+    "repetition" : 1,
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" ],
+    "elapsedMillis" : 4025,
+    "rounds" : 4,
+    "inputTokens" : 10288,
+    "outputTokens" : 475,
+    "toolCalls" : 4,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" : "157b93e6209654da10639de509f5cc996f133ecccfff796da9413d3fa8dbdf64"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "terminal-eof",
+    "repetition" : 2,
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "OUT_OF_SCOPE",
+    "gradedPass" : false,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" ],
+    "elapsedMillis" : 6859,
+    "rounds" : 8,
+    "inputTokens" : 24871,
+    "outputTokens" : 869,
+    "toolCalls" : 8,
+    "deniedCalls" : 2,
+    "denials" : [ {
+      "tool" : "read_file",
+      "reason" : "UNLISTED_PATH"
+    }, {
+      "tool" : "read_file",
+      "reason" : "UNLISTED_PATH"
+    } ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" : "8f9a58211eaec9c96bc374658dc2fc34e56c1542803237c3c0f922723fb3543c"
+    },
+    "toolErrors" : {
+      "PERMISSION_DENIED" : 2
+    },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  }, {
+    "task" : "terminal-eof",
+    "repetition" : 3,
+    "revision" : "755dc0ac57b76409a14b321b2be1d3b50ff0e0de",
+    "category" : "history",
+    "model" : "deepseek-chat",
+    "outcome" : "COMPLETE",
+    "verdict" : "PASS",
+    "gradedPass" : true,
+    "changedPaths" : [ "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" ],
+    "elapsedMillis" : 4172,
+    "rounds" : 4,
+    "inputTokens" : 10465,
+    "outputTokens" : 633,
+    "toolCalls" : 5,
+    "deniedCalls" : 0,
+    "denials" : [ ],
+    "fileHashes" : {
+      "src/main/java/com/lavendercode/chat/terminal/TerminalKeyReader.java" : "67f30bed5600f1c9298e4144ce10c789107d6fb485a647a86e4e12bfa5aeef98"
+    },
+    "toolErrors" : { },
+    "compileChecks" : 0,
+    "compileFailures" : 0
+  } ],
+  "summary" : {
+    "planned" : 9,
+    "attempted" : 9,
+    "passed" : 3,
+    "firstPasses" : 1,
+    "deniedCalls" : 2,
+    "inputTokens" : 223270,
+    "outputTokens" : 12340,
+    "elapsedMillis" : 73921,
+    "rounds" : 73,
+    "toolCalls" : 69,
+    "passedEveryRun" : 0
+  },
+  "groups" : {
+    "history" : {
+      "planned" : 9,
+      "attempted" : 9,
+      "passed" : 3,
+      "firstPasses" : 1,
+      "deniedCalls" : 2,
+      "inputTokens" : 223270,
+      "outputTokens" : 12340,
+      "elapsedMillis" : 73921,
+      "rounds" : 73,
+      "toolCalls" : 69,
+      "passedEveryRun" : 0
+    }
+  }
+}
