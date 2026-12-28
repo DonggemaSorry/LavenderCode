@@ -77,6 +77,7 @@ public final class AgentDefinitionParser {
             return "inherit";
         }
         String trimmed = raw.trim();
+        if (trimmed.matches("alias:[a-zA-Z0-9_-]+")) return trimmed.substring("alias:".length());
         if (!VALID_MODELS.contains(trimmed)) {
             System.err.println("WARN: unknown agent model '" + trimmed + "', fallback to inherit");
             return "inherit";

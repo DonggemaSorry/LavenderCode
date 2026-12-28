@@ -29,11 +29,11 @@ class SkillForkHostImplTest {
                     List<Message> history, LlmConfig config) {
                 called.set(true);
                 return new StreamEventIterator() {
-                    private boolean done;
-                    public boolean hasNext() { return !done; }
+                    private int index;
+                    public boolean hasNext() { return index < 2; }
                     public StreamEvent next() {
-                        done = true;
-                        return new StreamEvent.ContentDelta("real result");
+                        return index++ == 0 ? new StreamEvent.ContentDelta("real result")
+                            : new StreamEvent.StreamComplete();
                     }
                     public void close() {}
                 };

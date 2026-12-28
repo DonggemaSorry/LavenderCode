@@ -26,4 +26,10 @@ public record TeammateInfo(
     public boolean isEffectivelyActive() {
         return isActive == null || Boolean.TRUE.equals(isActive);
     }
+
+    /** A process can reuse a persisted task ID. Check the owner before acting on it. */
+    public boolean owns(String team, com.lavendercode.core.task.BackgroundTask task) {
+        return task != null && task.id().equals(agentId) && task.name().equals(name)
+            && task.origin() != null && team.equals(task.origin().team());
+    }
 }

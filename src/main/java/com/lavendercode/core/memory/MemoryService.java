@@ -10,6 +10,7 @@ import com.lavendercode.core.provider.Message;
 import com.lavendercode.core.provider.Role;
 import com.lavendercode.core.provider.StreamEvent;
 import com.lavendercode.core.provider.StreamEventIterator;
+import com.lavendercode.core.provider.UsageLedger;
 import com.lavendercode.core.prompt.PromptContext;
 
 import java.io.IOException;
@@ -55,6 +56,9 @@ public class MemoryService {
     private final Path updateLog;
     private final ReentrantLock updateLock = new ReentrantLock();
     private volatile String indexCache = "";
+    private volatile UsageLedger usage;
+
+    public void setUsageLedger(UsageLedger usage) { this.usage = usage; }
 
     public MemoryService(Path projectRoot, Path userHome) {
         this.projectMemoryDir = projectRoot.resolve(".lavendercode/memory");
@@ -159,10 +163,12 @@ public class MemoryService {
             return;
         }
 
+        var ledger = usage;
+        var meter = ledger == null ? UsageLedger.Meter.NONE : ledger.memory();
         Thread.startVirtualThread(() -> {
             UpdateStage stage = UpdateStage.REQUEST;
             try {
-                String response = requestMemoryActions(provider, config, recentMessages);
+                String response = requestMemoryActions(provider, config, recentMessages, meter);
                 stage = UpdateStage.PARSE;
                 List<MemoryAction> actions = parseActions(response);
                 stage = UpdateStage.APPLY;
@@ -229,12 +235,12 @@ public class MemoryService {
     }
 
     private String requestMemoryActions(LlmProvider provider, LlmConfig config,
-                                        List<Message> recentMessages) throws Exception {
+                                        List<Message> recentMessages, UsageLedger.Meter meter) throws Exception {
         String prompt = buildUpdatePrompt(recentMessages == null ? List.of() : recentMessages);
         PromptContext promptContext = new PromptContext(prompt, "", List.of());
         StringBuilder response = new StringBuilder();
-        try (StreamEventIterator events = provider.streamChat(
-            List.of(new Message(Role.USER, prompt)), config, List.of(), promptContext)) {
+        try (StreamEventIterator events = meter.open(() -> provider.streamChat(
+            List.of(new Message(Role.USER, prompt)), config, List.of(), promptContext))) {
             while (events.hasNext()) {
                 StreamEvent event = events.next();
                 switch (event) {

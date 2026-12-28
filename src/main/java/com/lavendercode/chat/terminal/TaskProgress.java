@@ -164,7 +164,18 @@ final class TaskProgress {
             && call.parameters().get("command") instanceof String command && TaskEvidence.isVerification(command));
     }
 
+    TaskEvidence.Acceptance acceptance(String requiredCommand) {
+        return evidence.acceptance(requiredCommand);
+    }
+
     void complete() {
+        var state = acceptance(null);
+        if (state == TaskEvidence.Acceptance.FAILED || state == TaskEvidence.Acceptance.REQUIRED
+                || !unconfirmedOperations().isEmpty()) return;
+        closeCheckpoint();
+    }
+
+    private void closeCheckpoint() {
         finished = true;
         try {
             save();
@@ -185,7 +196,7 @@ final class TaskProgress {
 
     void markUndone() {
         evidence.markPriorChecks();
-        complete();
+        closeCheckpoint();
     }
 
     private static TaskChanges changes(Path sessionDirectory, Path directory, String id) {

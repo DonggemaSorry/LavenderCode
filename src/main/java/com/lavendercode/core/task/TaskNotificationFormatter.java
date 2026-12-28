@@ -8,6 +8,8 @@ public final class TaskNotificationFormatter {
         String statusWord = switch (task.status()) {
             case COMPLETED -> "completed";
             case FAILED -> "failed";
+            case LIMIT_REACHED -> "limit_reached";
+            case TIMED_OUT -> "timed_out";
             case CANCELLED -> "cancelled";
             case RUNNING -> "running";
         };

@@ -7,6 +7,7 @@ public interface CommandContext {
     String currentModeLabel();
     int totalInputTokens();
     int totalOutputTokens();
+    default String usageReport() { return ""; }
     int toolCount();
     int memoryEntryCount();
     String modelName();

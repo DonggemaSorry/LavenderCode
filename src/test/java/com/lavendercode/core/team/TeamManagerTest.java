@@ -86,14 +86,36 @@ class TeamManagerTest {
                 Thread.sleep(20);
             }
             return "done";
-        }, "bob");
+        }, "bob", null, null, null, new com.lavendercode.core.task.BackgroundTask.Origin("general-purpose", "z"));
         assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
         t.addMember(new TeammateInfo(
-            "bob", idRef[0], "", "", home, "b",
-            BackendType.IN_PROCESS, "", true, false, home));
+            "bob", idRef[0], "", "", null, "",
+            BackendType.IN_PROCESS, "", true, false, null));
         m.delete("z", true);
         Thread.sleep(300);
         assertThat(cancelSeen).isTrue();
         assertThat(tm.get(idRef[0]).status()).isEqualTo(TaskStatus.CANCELLED);
+    }
+
+    @Test
+    void staleMemberIdCannotStopAnotherTeamsWorkerWithTheSameName() throws Exception {
+        System.setProperty("LAVENDERCODE_TEAM_BACKEND", "in-process");
+        TaskManager tasks = new TaskManager();
+        TeamManager teams = new TeamManager(home, null, tasks, new AgentNameRegistry());
+        Team stale = teams.create("old", "");
+        var release = new CountDownLatch(1);
+        var id = tasks.launch(() -> {
+            release.await(20, TimeUnit.SECONDS);
+            return "done";
+        }, "bob", null, null, null, new com.lavendercode.core.task.BackgroundTask.Origin("plan", "new"));
+        try {
+            stale.addMember(new TeammateInfo("bob", id, "plan", "", null, "",
+                BackendType.IN_PROCESS, "", true, false, null));
+            assertThatThrownBy(() -> teams.delete("old", true)).hasMessageContaining("bob");
+            assertThat(tasks.get(id).cancelFlag().get()).isFalse();
+            assertThat(stale.configPath()).exists();
+        } finally {
+            release.countDown();
+        }
     }
 }

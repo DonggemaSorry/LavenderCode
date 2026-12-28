@@ -25,6 +25,7 @@ final class CommandContextImpl implements CommandContext {
     @Override public String currentModeLabel() { return orch.modeManager.displayLabel(); }
     @Override public int totalInputTokens() { return orch.tokenAccumulator.getTotalInput(); }
     @Override public int totalOutputTokens() { return orch.tokenAccumulator.getTotalOutput(); }
+    @Override public String usageReport() { return orch.tokenAccumulator.report(); }
     @Override public int toolCount() { return orch.modeManager.getToolDefinitions(orch.options.toolSystemEnabled()).size(); }
     @Override public int memoryEntryCount() { return orch.memoryService != null ? orch.memoryService.fileNames().size() : 0; }
     @Override public String modelName() { return orch.modelName; }
@@ -37,7 +38,7 @@ final class CommandContextImpl implements CommandContext {
     @Override
     public void enterPlanMode() {
         orch.modeManager.enterPlanMode();
-        int tokens = orch.tokenAccumulator.getTotalInput() + orch.tokenAccumulator.getTotalOutput();
+        int tokens = orch.tokenAccumulator.getTotal();
         orch.safePut(new RenderEvent.StatusUpdate(orch.modeManager.getMode().label(), orch.modelName, "", tokens));
         orch.safePut(new RenderEvent.AddSystemMessage("[已进入计划模式 · 仅只读工具可用]"));
     }
@@ -45,7 +46,7 @@ final class CommandContextImpl implements CommandContext {
     @Override
     public void exitPlanToDefault() {
         orch.modeManager.exitPlanToDefault();
-        int tokens = orch.tokenAccumulator.getTotalInput() + orch.tokenAccumulator.getTotalOutput();
+        int tokens = orch.tokenAccumulator.getTotal();
         orch.safePut(new RenderEvent.StatusUpdate(orch.modeManager.getMode().label(), orch.modelName, "", tokens));
         orch.safePut(new RenderEvent.AddSystemMessage("[已退出计划模式 · 所有工具可用]"));
     }

@@ -3,6 +3,7 @@ package com.lavendercode.core.tool;
 import com.lavendercode.core.subagent.*;
 import com.lavendercode.core.provider.Message;
 import com.lavendercode.core.task.TaskManager;
+import com.lavendercode.core.task.BackgroundTask;
 import com.lavendercode.core.tool.ToolContext;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class AgentTool implements Tool {
 
+    private static final List<String> MODEL_OPTIONS = List.of("haiku", "sonnet", "opus", "inherit");
     private final SubAgentServices services;
     private final com.lavendercode.core.team.TeamManager teamManager;
 
@@ -49,7 +51,7 @@ public final class AgentTool implements Tool {
                     "string", "Role name. Omit for a fork or the configured default teammate.", null, null),
                 "model", new ToolParameterSchema.PropertyDef(
                     "string", "Model override: haiku, sonnet, opus, inherit",
-                    List.of("haiku", "sonnet", "opus", "inherit"), null),
+                    MODEL_OPTIONS, null),
                 "run_in_background", new ToolParameterSchema.PropertyDef(
                     "boolean", "Run in background", null, null),
                 "name", new ToolParameterSchema.PropertyDef(
@@ -95,6 +97,11 @@ public final class AgentTool implements Tool {
             return ToolResult.error("VALIDATION", "description 必填", "");
         }
 
+        String model = stringParam(params, "model");
+        if (model != null && !MODEL_OPTIONS.contains(model)) {
+            return ToolResult.error("VALIDATION", "model 仅支持 haiku、sonnet、opus、inherit", "");
+        }
+
         String teamNameParam = stringParam(params, "teamName");
         if (teamNameParam != null && !teamNameParam.isBlank()) {
             return executeTeamSpawn(params, prompt, description, teamNameParam.trim());
@@ -129,6 +136,7 @@ public final class AgentTool implements Tool {
             seed = null;
         }
 
+        var selected = def.withModel(model);
         boolean forceBackground = fork || def.forceBackground() || runInBackground;
         if ("worktree".equals(def.isolation())) {
             forceBackground = false; // F23：隔离本期强制前台
@@ -139,9 +147,9 @@ public final class AgentTool implements Tool {
         final boolean bg = forceBackground;
         return SubAgentCallContext.run(kind, () -> {
             if (useWorktree) {
-                return executeWithWorktree(def, prompt, description, taskName, fork, seed);
+                return executeWithWorktree(selected, prompt, description, taskName, fork, seed);
             }
-            return executeLaunch(def, prompt, description, taskName, fork, bg, seed);
+            return executeLaunch(selected, prompt, description, taskName, fork, bg, seed);
         });
     }
 
@@ -192,7 +200,7 @@ public final class AgentTool implements Tool {
                 return ToolResult.error("NO_TASK_MANAGER", "TaskManager 未配置", "");
             }
             String taskId = services.taskManager().launch(
-                work, taskName, seed, conversationOut, cancelFlag);
+                work, taskName, seed, conversationOut, cancelFlag, new BackgroundTask.Origin(def.name(), null, def.model()));
             return ToolResult.success(description,
                 "{\"task_id\":\"" + taskId + "\",\"status\":\"async_launched\"}");
         }
@@ -240,6 +248,9 @@ public final class AgentTool implements Tool {
                 timeout ? "子 Agent 执行超时，结果待核查" : "子 Agent 被中断，结果待核查", "");
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+            if (cause instanceof com.lavendercode.core.task.TaskFailure failure) {
+                return ToolResult.error(failure.toolCategory(), failure.getMessage(), "");
+            }
             return ToolResult.error("SUBAGENT_ERROR", cause.getMessage(), "");
         } finally {
             if (canAdopt) tracker.clear(run);
@@ -289,7 +300,7 @@ public final class AgentTool implements Tool {
             }
         }
         boolean planModeRequired = Boolean.TRUE.equals(params.get("planModeRequired"));
-        def = def.forTeammate(planModeRequired);
+        def = def.withModel(stringParam(params, "model")).forTeammate(planModeRequired);
 
         if (services.worktreeManager() == null) {
             return ToolResult.error("WORKTREE_DISABLED", "Team spawn 需要 WorktreeManager", "");
@@ -323,39 +334,18 @@ public final class AgentTool implements Tool {
                 if (!idReady.await(10, TimeUnit.SECONDS) || agentIdRef.get() == null) {
                     throw new IllegalStateException("队员身份注册未完成");
                 }
-                String aid = agentIdRef.get();
-                com.lavendercode.core.team.TeammateContext.set(
-                    new com.lavendercode.core.team.TeammateContext(
-                        team.sanitizedName(), memberFinal, aid, false));
-                com.lavendercode.core.team.IncomingMailHook.set(
-                    com.lavendercode.core.team.IncomingMailHook.forTeammate(team, aid));
-                try {
-                    return inner.call();
-                } finally {
-                    try {
-                        team.setMemberActive(memberFinal, false);
-                        new com.lavendercode.core.team.Mailbox(team.configDir()).write(
-                            "lead",
-                            com.lavendercode.core.team.MailMessage.text(
-                                memberFinal, "lead", memberFinal + " idle",
-                                "agent finished work, available for new tasks"));
-                    } catch (Exception ignored) {
-                    } finally {
-                        com.lavendercode.core.team.IncomingMailHook.clear();
-                        com.lavendercode.core.team.PlanApprovalState.clear();
-                        com.lavendercode.core.team.TeammateContext.clear();
-                    }
-                }
+                return com.lavendercode.core.team.TeammateContext.run(
+                    team, memberFinal, agentIdRef.get(), cancelFlag, inner);
             };
 
             var backend = new com.lavendercode.core.team.InProcessBackend(services.taskManager());
             var spawnResult = backend.spawn(new com.lavendercode.core.team.SpawnRequest(
                 team.sanitizedName(), memberFinal, "", wt.path(), sessionPaths.sessionRoot(),
-                def.name(), "", prompt, planModeRequired, work), cancelFlag);
+                def.name(), def.model(), prompt, planModeRequired, work), cancelFlag, conversationOut);
             String agentId = spawnResult.agentId();
             try {
                 team.addMember(new com.lavendercode.core.team.TeammateInfo(
-                    memberFinal, agentId, def.name(), "",
+                    memberFinal, agentId, def.name(), def.model(),
                     wt.path(), wt.branch(),
                     com.lavendercode.core.team.BackendType.IN_PROCESS, "",
                     true, planModeRequired, sessionPaths.sessionRoot()));

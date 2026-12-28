@@ -27,6 +27,7 @@ public final class Team {
     private static final ObjectMapper JSON = createMapper();
 
     private final ReentrantLock lock = new ReentrantLock();
+    private boolean deleted;
 
     private String name;
     private String sanitizedName;
@@ -75,7 +76,23 @@ public final class Team {
 
     @JsonIgnore
     public List<TeammateInfo> membersView() {
-        return List.copyOf(members);
+        lock.lock();
+        try {
+            return List.copyOf(members);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    void deleteWhenStable(Runnable cleanup) throws IOException {
+        lock.lock();
+        try {
+            reloadFromDiskLocked();
+            cleanup.run();
+            deleted = true;
+        } finally {
+            lock.unlock();
+        }
     }
 
     public List<TeammateInfo> getMembers() {
@@ -193,6 +210,7 @@ public final class Team {
     }
 
     public void reloadFromDiskLocked() throws IOException {
+        if (deleted) throw new IllegalStateException("团队已删除");
         if (configPath == null || !Files.exists(configPath)) {
             return;
         }
@@ -207,6 +225,7 @@ public final class Team {
     }
 
     private void saveAtomicLocked() throws IOException {
+        if (deleted) throw new IllegalStateException("团队已删除");
         Files.createDirectories(configDir);
         Path tmp = configPath.resolveSibling(configPath.getFileName() + ".tmp");
         JSON.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), this);

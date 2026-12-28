@@ -52,19 +52,27 @@ public final class SendMessageTool implements Tool {
             return ToolResult.error("VALIDATION", "message 必填", "");
         }
         BackgroundTask task = taskManager.findByName(name);
+        if (task != null && task.origin() != null && task.origin().team() != null) {
+            return ToolResult.error("TEAM_TASK", "团队队员请使用 TeamSendMessage 续派", name);
+        }
         if (task == null || task.conversation() == null) {
             return ToolResult.error("NOT_FOUND", "未找到可续聊的已完成任务: " + name, "");
         }
         var cancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
         var conversationOut = new java.util.concurrent.atomic.AtomicReference<java.util.List<com.lavendercode.core.provider.Message>>();
-        var def = com.lavendercode.core.subagent.AgentDefinition.forkBase("");
+        String role = task.origin() == null ? "__fork__" : task.origin().role();
+        boolean fork = "__fork__".equals(role);
+        var def = fork ? com.lavendercode.core.subagent.AgentDefinition.forkBase("")
+            : subAgentServices.catalog().resolve(role);
+        if (def == null) return ToolResult.error("UNKNOWN_TYPE", "原任务角色已不可用", role);
+        if (task.origin() != null) def = def.withModel(task.origin().model());
         String newTaskId = taskManager.launch(
             com.lavendercode.core.subagent.SubAgentLauncher.buildWork(
-                subAgentServices, def, message, true, true,
+                subAgentServices, def, message, fork, true,
                 task.conversation(), cancelFlag, conversationOut),
             name + "-followup",
             task.conversation(),
-            conversationOut, cancelFlag);
+            conversationOut, cancelFlag, task.origin());
         return ToolResult.success("relaunched", "{\"task_id\":\"" + newTaskId + "\",\"status\":\"async_launched\"}");
     }
 

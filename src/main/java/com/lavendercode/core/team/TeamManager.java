@@ -10,7 +10,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +20,6 @@ import java.util.stream.Stream;
 public final class TeamManager {
     private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, Team> teams = new HashMap<>();
-    private final Path homeDir;
     private final Path teamsRoot;
     private final WorktreeManager worktreeManager;
     private final TaskManager taskManager;
@@ -32,7 +30,6 @@ public final class TeamManager {
             WorktreeManager worktreeManager,
             TaskManager taskManager,
             AgentNameRegistry registry) {
-        this.homeDir = homeDir;
         this.worktreeManager = worktreeManager;
         this.taskManager = taskManager;
         this.registry = registry == null ? new AgentNameRegistry() : registry;
@@ -146,84 +143,79 @@ public final class TeamManager {
         lock.lock();
         try {
             Team team = get(nameOrSanitized).orElseThrow(() -> new TeamNotFoundException(nameOrSanitized));
-            if (!force && team.hasActiveMembers()) {
-                throw new TeamHasActiveMembersException(team.sanitizedName());
-            }
-            for (TeammateInfo m : team.membersView()) {
-                if ("lead".equals(m.name())) {
-                    continue;
-                }
-                if (taskManager != null && m.agentId() != null && !m.agentId().isBlank()) {
-                    try {
-                        taskManager.stop(m.agentId());
-                    } catch (Exception e) {
-                        System.err.println("停止队员任务警告: " + e.getMessage());
-                    }
-                }
-                cleanupMemberResources(m);
-            }
-            try {
-                deleteRecursive(team.configDir());
-            } catch (IOException e) {
-                System.err.println("删除团队目录警告: " + e.getMessage());
-            }
+            // Never hold the member lock while waiting for the worker's finally block.
+            if (force) requestStops(team);
+            team.deleteWhenStable(() -> cleanup(team, force));
             teams.remove(team.sanitizedName());
+        } catch (IOException e) {
+            throw new IllegalStateException("团队记录无法读取，已停止删除", e);
         } finally {
             lock.unlock();
         }
     }
 
-    private void cleanupMemberResources(TeammateInfo m) {
-        if (worktreeManager != null && m.worktreePath() != null) {
-            try {
-                String slug = "team-" + inferTeamSlug(m) + "/" + m.name();
-                // best-effort: try remove by reconstructed name; ignore failures
-                worktreeManager.remove(slug, new com.lavendercode.core.worktree.ExitOptions(true));
-            } catch (Exception e) {
-                System.err.println("清理 worktree 警告: " + e.getMessage());
+    private void requestStops(Team team) {
+        if (taskManager == null) return;
+        var stopping = new ArrayList<TeammateInfo>();
+        for (var m : team.membersView()) {
+            if ("lead".equals(m.name()) || m.agentId() == null || !m.isEffectivelyActive()) continue;
+            var task = taskManager.get(m.agentId());
+            if (m.owns(team.sanitizedName(), task) && !task.isTerminated()) {
+                taskManager.stop(m.agentId());
+                stopping.add(m);
             }
         }
-        if (m.sessionDir() != null) {
-            try {
-                deleteRecursive(m.sessionDir());
-            } catch (Exception e) {
-                System.err.println("清理 session 警告: " + e.getMessage());
+        for (var m : stopping) {
+            if (!taskManager.awaitTermination(m.agentId(), 500)) {
+                throw new IllegalStateException("已请求停止，队员仍在运行，保留工作区 " + m.name());
             }
         }
-        if (registry != null) {
-            try {
+    }
+
+    private void cleanup(Team team, boolean force) {
+        var members = team.membersView().stream().filter(m -> !"lead".equals(m.name())).toList();
+        Path config = teamsRoot.resolve(team.sanitizedName()).toAbsolutePath().normalize();
+        if (!config.getParent().equals(teamsRoot.toAbsolutePath().normalize())
+                || !config.equals(team.configDir().toAbsolutePath().normalize())
+                || Files.isSymbolicLink(config)) {
+            throw new IllegalStateException("团队目录不匹配，已停止清理");
+        }
+        var workspaces = new ArrayList<WorktreeManager.TeamCheckout>();
+        for (var m : members) {
+            var task = taskManager == null || m.agentId() == null ? null : taskManager.get(m.agentId());
+            boolean owned = m.owns(team.sanitizedName(), task);
+            if ((m.isEffectivelyActive() && (!force || !owned)) || (owned && !task.isTerminated())) {
+                throw new TeamHasActiveMembersException(team.sanitizedName() + "/" + m.name());
+            }
+            if (m.worktreePath() == null) continue;
+            if (worktreeManager == null) {
+                throw new IllegalStateException("请在原项目中检查队员 " + m.name() + " 的工作区 " + m.worktreePath());
+            }
+            String slug = "team-" + team.sanitizedName() + "/" + m.name();
+            workspaces.add(new WorktreeManager.TeamCheckout(slug, m.worktreePath(), m.branch()));
+        }
+        if (!workspaces.isEmpty()) worktreeManager.removeMergedTeamWorktrees(workspaces);
+
+        // Only the team-owned metadata is ours to delete. Member session directories are
+        // handled by normal session retention, never by recursive deletion of a stored path.
+        try {
+            List<Path> paths;
+            try (Stream<Path> walk = Files.walk(config)) {
+                paths = walk.sorted(Comparator.reverseOrder()).toList();
+            }
+            Path record = config.resolve("config.json");
+            for (Path path : paths) {
+                if (!path.equals(config) && !path.equals(record)) Files.deleteIfExists(path);
+            }
+            Files.deleteIfExists(record);
+            Files.deleteIfExists(config);
+        } catch (IOException e) {
+            throw new IllegalStateException("团队清理未完成 " + config + " · " + e.getMessage(), e);
+        }
+        for (var m : members) {
+            if (registry.resolve(m.name()).filter(id -> id.equals(m.agentId())).isPresent()) {
                 registry.unregister(m.name());
-            } catch (Exception ignored) {
-                // ignore
             }
-        }
-    }
-
-    private static String inferTeamSlug(TeammateInfo m) {
-        // worktree slug form team-<s>/<member> → branch worktree-team-<s>+<member>
-        String branch = m.branch() == null ? "" : m.branch();
-        if (branch.startsWith("worktree-team-") && branch.contains("+")) {
-            String mid = branch.substring("worktree-team-".length());
-            int plus = mid.lastIndexOf('+');
-            if (plus > 0) {
-                return mid.substring(0, plus);
-            }
-        }
-        return "unknown";
-    }
-
-    private static void deleteRecursive(Path root) throws IOException {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try (Stream<Path> walk = Files.walk(root)) {
-            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.deleteIfExists(p);
-                } catch (IOException e) {
-                    System.err.println("删除失败: " + p + " — " + e.getMessage());
-                }
-            });
         }
     }
 }

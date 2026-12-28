@@ -190,7 +190,13 @@ class NetworkOrchestratorTest {
             inputQueue.put(new InputEvent.ExecuteCommand("/continue --checked"));
             assertThat(pollUntil(RenderEvent.FinalizeMessage.class)).isNotNull();
             var checkpoint = new ObjectMapper().readTree(previous.resolve("task-progress.json").toFile());
-            assertThat(checkpoint.path("finished").asBoolean()).isTrue();
+            // --checked acknowledges the interrupted command, it cannot certify a passing test.
+            assertThat(checkpoint.path("finished").asBoolean()).isFalse();
+            assertThat(checkpoint.path("pending").size()).isZero();
+            assertThat(checkpoint.path("inspected").toString()).contains("mvn test");
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class))
+                .isInstanceOfSatisfying(RenderEvent.AddSystemMessage.class, event ->
+                    assertThat(event.text()).contains("/continue", "尚未验证"));
             assertThat(sessionManager.getHistory().stream().map(Message::content))
                 .anySatisfy(content -> assertThat(content).contains("finish the fix", "result.txt", "mvn test"));
         } finally {
@@ -299,6 +305,35 @@ class NetworkOrchestratorTest {
 
         inputQueue.put(new InputEvent.Shutdown());
         thread.join(2_000);
+    }
+
+    @Test
+    void memoryUpdateBilledEvenIfItFailsAfterUsageWasReported() throws Exception {
+        var failure = mock(StreamEventIterator.class);
+        when(failure.hasNext()).thenReturn(true, true, false);
+        when(failure.next()).thenReturn(new StreamEvent.Usage(9, 1), new StreamEvent.StreamError("bad", 400));
+        var first = completingIterator();
+        when(provider.streamChat(any(), any(), any(), any())).thenReturn(first, failure);
+        var recorded = new CountDownLatch(1);
+        var memory = new MemoryService(projectRoot, projectRoot) {
+            @Override public void maybeUpdateAsync(LlmProvider provider, LlmConfig config,
+                    List<Message> recent, int turn, String prompt, Consumer<MemoryService.UpdateFailure> callback) {
+                super.maybeUpdateAsync(provider, config, recent, turn, prompt, ignored -> recorded.countDown());
+            }
+        };
+        var app = new NetworkOrchestrator(deltaBuffer, renderQueue, inputQueue, sessionManager, provider,
+            "test-provider", "gpt-4", config, scheduler, projectRoot,
+            com.lavendercode.core.context.NoOpContextManager.INSTANCE, "", memory);
+        var thread = new Thread(app::run);
+        thread.start();
+        try {
+            inputQueue.put(new InputEvent.SendMessage("remember this"));
+            assertThat(recorded.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(app.tokenAccumulator.report()).contains("记忆 10");
+        } finally {
+            inputQueue.put(new InputEvent.Shutdown());
+            thread.join(3000);
+        }
     }
 
     @Test

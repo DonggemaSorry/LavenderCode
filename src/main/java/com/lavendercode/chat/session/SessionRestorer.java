@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lavendercode.core.context.CompactTrigger;
 import com.lavendercode.core.context.ContextManager;
 import com.lavendercode.core.context.ContextWindowDefaults;
+import com.lavendercode.core.context.SummaryUsage;
 import com.lavendercode.core.context.TokenEstimator;
 import com.lavendercode.core.provider.Message;
 import com.lavendercode.core.provider.Role;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
 public final class SessionRestorer {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -60,13 +62,22 @@ public final class SessionRestorer {
                                        ContextManager contextManager,
                                        int contextWindow,
                                        TokenEstimator estimator) {
+        return maybeCompact(sessionManager, contextManager, contextWindow, estimator, usage -> {});
+    }
+
+    public static boolean maybeCompact(SessionManager sessionManager,
+                                       ContextManager contextManager,
+                                       int contextWindow,
+                                       TokenEstimator estimator,
+                                       Consumer<SummaryUsage> usageSink) {
         if (sessionManager == null || contextManager == null || estimator == null) {
             return false;
         }
         int estimate = estimator.estimateMessages(sessionManager.getHistory());
         if (estimate > ContextWindowDefaults.autoCompactThreshold(contextWindow)) {
-            contextManager.runCompaction(CompactTrigger.MANUAL, List.of());
-            return true;
+            var result = contextManager.runCompaction(CompactTrigger.MANUAL, List.of());
+            usageSink.accept(result.summaryUsage());
+            return result.success();
         }
         return false;
     }

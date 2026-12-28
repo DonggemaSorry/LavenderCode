@@ -18,6 +18,12 @@ public record AgentDefinition(
 ) {
     public static final int DEFAULT_MAX_TURNS = 25;
 
+    public AgentDefinition withModel(String alias) {
+        if (alias == null || alias.isBlank() || alias.equals(model)) return this;
+        return new AgentDefinition(name, description, tools, disallowedTools, alias, maxTurns,
+            permissionMode, forceBackground, isolation, systemPrompt, source);
+    }
+
     public AgentDefinition forTeammate(boolean planRequired) {
         var mode = planRequired || permissionMode == PermissionMode.PLAN
             ? PermissionMode.PLAN : PermissionMode.DONT_ASK;
@@ -29,7 +35,8 @@ public record AgentDefinition(
             """, source);
     }
 
-    public static AgentDefinition forkBase(String boilerplateBody) {
+    public static AgentDefinition forkBase(String ignoredUserPrompt) {
+        // ForkMessageBuilder already carries the user's request at user priority.
         return new AgentDefinition(
             "__fork__",
             "Fork sub-agent",
@@ -40,7 +47,7 @@ public record AgentDefinition(
             PermissionMode.DEFAULT,
             true,
             "",
-            boilerplateBody,
+            "",
             AgentCatalog.Source.BUILTIN);
     }
 }

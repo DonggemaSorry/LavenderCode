@@ -14,6 +14,7 @@ final class StreamRoundCollector {
     private final ToolCallAccumulator accumulator = new ToolCallAccumulator();
     private final List<ToolCall> completedCalls = new ArrayList<>();
     private String error;
+    private boolean timedOut;
 
     SubAgentRoundResult consume(StreamEventIterator iter, AtomicBoolean cancelFlag) {
         // finally 兜底关闭：任何退出路径都必须释放 HTTP 连接（close 幂等）
@@ -39,16 +40,19 @@ final class StreamRoundCollector {
                         completedCalls.add(call);
                     }
                     case StreamEvent.StreamError err -> {
-                        error = err.message();
+                        error = err.message() == null || err.message().isBlank() ? "模型请求失败" : err.message();
+                        timedOut = err.timedOut();
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
+                        if (!accumulator.isEmpty()) error = "子 Agent 工具参数流不完整";
                         return finish();
                     }
-                    case StreamEvent.Usage u -> { /* ignore */ }
+                    case StreamEvent.Usage u -> { /* UsageLedger records the last report on close. */ }
                     case StreamEvent.ThinkingDelta td -> { /* ignore */ }
                 }
             }
+            if (!cancelFlag.get()) error = "子 Agent 响应中途结束，未收到完成事件";
             return finish();
         } finally {
             iter.close();
@@ -57,10 +61,10 @@ final class StreamRoundCollector {
 
     private SubAgentRoundResult finish() {
         return new SubAgentRoundResult(
-            fullText.toString(), List.copyOf(completedCalls), error);
+            fullText.toString(), List.copyOf(completedCalls), error, timedOut);
     }
 
-    record SubAgentRoundResult(String fullText, List<ToolCall> toolCalls, String error) {
+    record SubAgentRoundResult(String fullText, List<ToolCall> toolCalls, String error, boolean timedOut) {
         boolean hasError() { return error != null; }
         boolean noTools() { return toolCalls.isEmpty(); }
     }

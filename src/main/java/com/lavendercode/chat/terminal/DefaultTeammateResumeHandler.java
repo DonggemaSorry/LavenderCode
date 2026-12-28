@@ -7,7 +7,6 @@ import com.lavendercode.core.subagent.SubAgentLauncher;
 import com.lavendercode.core.subagent.SubAgentServices;
 import com.lavendercode.core.task.BackgroundTask;
 import com.lavendercode.core.task.TaskManager;
-import com.lavendercode.core.team.IncomingMailHook;
 import com.lavendercode.core.team.Mailbox;
 import com.lavendercode.core.team.Team;
 import com.lavendercode.core.team.TeamManager;
@@ -44,8 +43,8 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
             if (tm == null) {
                 throw new IllegalStateException("TaskManager 未配置，无法 resume");
             }
-            BackgroundTask existing = tm.get(current.agentId());
-            if (existing != null && !existing.isTerminated()) {
+            BackgroundTask existing = current.agentId() == null ? null : tm.get(current.agentId());
+            if (current.owns(team.sanitizedName(), existing) && !existing.isTerminated()) {
                 return;
             }
 
@@ -55,13 +54,16 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
             List<Message> hist = (jsonl != null && java.nio.file.Files.exists(jsonl))
                 ? SessionRestorer.parseMessages(jsonl)
                 : List.of();
+            if (hist.isEmpty() && current.owns(team.sanitizedName(), existing) && existing.conversation() != null) {
+                hist = existing.conversation();
+            }
             AtomicBoolean cancel = new AtomicBoolean(false);
             AtomicReference<List<Message>> out = new AtomicReference<>();
             boolean fork = "__fork__".equals(current.agentType());
             AgentDefinition role = fork ? AgentDefinition.forkBase(message)
                 : services.catalog().resolve(current.agentType());
             if (role == null) throw new IllegalStateException("队员角色已不可用: " + current.agentType());
-            AgentDefinition def = role.forTeammate(current.planModeRequired());
+            AgentDefinition def = role.withModel(current.model()).forTeammate(current.planModeRequired());
             ToolContext ctx = current.worktreePath() == null
                 ? ToolContext.empty()
                 : ToolContext.empty().withCwd(current.worktreePath());
@@ -74,23 +76,10 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
                 if (!idReady.await(10, TimeUnit.SECONDS) || agentIdRef.get() == null) {
                     throw new IllegalStateException("队员身份恢复未完成");
                 }
-                String aid = agentIdRef.get();
-                TeammateContext.set(new TeammateContext(
-                    team.sanitizedName(), current.name(), aid, false));
-                IncomingMailHook.set(IncomingMailHook.forTeammate(team, aid));
-                try {
-                    return agentWork.call();
-                } finally {
-                    try {
-                        team.setMemberActive(current.name(), false);
-                    } finally {
-                        IncomingMailHook.clear();
-                        com.lavendercode.core.team.PlanApprovalState.clear();
-                        TeammateContext.clear();
-                    }
-                }
+                return TeammateContext.run(team, current.name(), agentIdRef.get(), cancel, agentWork);
             };
-            String newId = tm.launch(work, current.name(), hist, out, cancel);
+            String newId = tm.launch(work, current.name(), hist, out, cancel,
+                new BackgroundTask.Origin(current.agentType(), team.sanitizedName(), def.model()));
             try {
                 new Mailbox(team.configDir()).migrateUnread(oldId, newId);
                 team.resumeMember(current.name(), oldId, newId);

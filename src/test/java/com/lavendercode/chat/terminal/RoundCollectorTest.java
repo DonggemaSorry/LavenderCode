@@ -102,8 +102,22 @@ class RoundCollectorTest {
         when(iter.next()).thenReturn(new StreamEvent.ContentDelta("x"));
         var rc = new RoundCollector(e -> { });
 
-        rc.consume(iter, new AtomicBoolean(false));
+        var result = rc.consume(iter, new AtomicBoolean(false));
 
+        verify(iter).close();
+        assertThat(result.hasError()).isTrue();
+        assertThat(result.error()).contains("未收到完成事件");
+    }
+
+    @Test
+    void completeMarkerCannotFinishAnIncompleteToolRequest() {
+        var iter = mock(StreamEventIterator.class);
+        when(iter.hasNext()).thenReturn(true, true, false);
+        when(iter.next()).thenReturn(new StreamEvent.ToolCallStart("id", "write_file"),
+            new StreamEvent.StreamComplete());
+        var result = new RoundCollector(e -> {}).consume(iter, new AtomicBoolean(false));
+        assertThat(result.hasError()).isTrue();
+        assertThat(result.error()).contains("工具参数");
         verify(iter).close();
     }
 

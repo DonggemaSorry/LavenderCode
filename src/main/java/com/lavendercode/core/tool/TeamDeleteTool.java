@@ -18,7 +18,7 @@ public final class TeamDeleteTool implements Tool {
 
     @Override
     public String description() {
-        return "Delete a team after members are idle (or force=true).";
+        return "Delete an idle team only after all work is merged and clean. force requests a stop, never discards work.";
     }
 
     @Override
@@ -27,7 +27,7 @@ public final class TeamDeleteTool implements Tool {
             "object",
             Map.of(
                 "teamName", new ToolParameterSchema.PropertyDef("string", "Team name", null, null),
-                "force", new ToolParameterSchema.PropertyDef("boolean", "Force delete", null, null)),
+                "force", new ToolParameterSchema.PropertyDef("boolean", "Request member cancellation before cleanup", null, null)),
             List.of("teamName"));
     }
 

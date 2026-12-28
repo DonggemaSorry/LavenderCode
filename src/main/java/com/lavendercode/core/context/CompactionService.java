@@ -140,14 +140,12 @@ public final class CompactionService {
 
     private SummaryStreamResult streamSummary(List<Message> messages, List<StreamEvent.Usage> attempts) {
         StringBuilder text = new StringBuilder();
-        StreamEventIterator iter = provider.streamChat(messages, config, List.of());
-        StreamEvent.Usage usage = null;
-        try {
+        UsageLedger.Meter meter = attempts::add;
+        try (var iter = meter.open(() -> provider.streamChat(messages, config, List.of()))) {
             while (iter.hasNext()) {
                 StreamEvent se = iter.next();
                 switch (se) {
                     case StreamEvent.ContentDelta cd -> text.append(cd.text());
-                    case StreamEvent.Usage u -> usage = u;
                     case StreamEvent.StreamError err -> {
                         return new SummaryStreamResult(text.toString(), err.message(), err.statusCode());
                     }
@@ -157,9 +155,8 @@ public final class CompactionService {
                     default -> { }
                 }
             }
-        } finally {
-            attempts.add(usage);
-            iter.close();
+        } catch (RuntimeException e) {
+            throw new CompactionException("摘要请求中断，保留原上下文", e);
         }
         throw new CompactionException("摘要流提前结束，保留原上下文");
     }

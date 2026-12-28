@@ -20,7 +20,7 @@ public record ToolResult(boolean success, String summary, String content, String
     public boolean requiresReview(ToolCall call) {
         if (success || errorCategory == null) return false;
         return switch (errorCategory) {
-            case "TIMEOUT", "CANCELLED_UNCERTAIN", "TOOL_ERROR", "SUBAGENT_ERROR", "MCP_ERROR" -> {
+            case "TIMEOUT", "CANCELLED_UNCERTAIN", "TOOL_ERROR", "SUBAGENT_ERROR", "SUBAGENT_LIMIT", "MCP_ERROR" -> {
                 var tool = ToolRegistry.get(call.name());
                 yield tool == null || !tool.isReadOnly();
             }

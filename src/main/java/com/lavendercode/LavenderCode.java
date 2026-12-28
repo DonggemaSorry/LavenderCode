@@ -64,6 +64,7 @@ public class LavenderCode {
             selectedProvider = ProviderSelector.select(terminal, config.providers());
         }
 
+        config = config.withPrimary(selectedProvider);
         String providerName = selectedProvider.name() != null
             ? selectedProvider.name()
             : selectedProvider.protocol() + "-" + selectedProvider.model();

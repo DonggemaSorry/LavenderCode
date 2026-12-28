@@ -96,17 +96,11 @@ public final class BuiltinCommandRegistrar {
                     ctx.printMessage(sb.toString().stripTrailing());
                 }
                 case "delete" -> {
-                    if (parts.length < 2) {
+                    if (parts.length < 2 || parts.length > 3 || (parts.length == 3 && !"--force".equals(parts[2]))) {
                         ctx.printMessage("用法: /team delete <name> [--force]");
                         return null;
                     }
-                    boolean force = false;
-                    for (int i = 2; i < parts.length; i++) {
-                        if ("--force".equals(parts[i])) {
-                            force = true;
-                        }
-                    }
-                    mgr.delete(parts[1], force);
+                    mgr.delete(parts[1], parts.length == 3);
                     ctx.printMessage("已删除团队: " + parts[1]);
                 }
                 case "kill" -> {
@@ -262,7 +256,7 @@ public final class BuiltinCommandRegistrar {
     }
 
     static String formatStatus(CommandContext ctx) {
-        return """
+        String status = """
             Mode:           %s
             Input tokens:   %s
             Output tokens:  %s
@@ -278,6 +272,8 @@ public final class BuiltinCommandRegistrar {
             ctx.modelName(),
             ctx.workingDirectory()
         );
+        String usage = ctx.usageReport();
+        return usage == null || usage.isBlank() ? status : status + "\n" + usage;
     }
 
     static String formatMemory(CommandContext ctx) {

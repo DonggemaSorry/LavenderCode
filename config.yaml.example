@@ -1,6 +1,7 @@
 # LavenderCode Configuration
 providers:
-  - protocol: anthropic          # Options: anthropic, openai
+  - name: primary
+    protocol: anthropic          # Options: anthropic, openai
     model: claude-sonnet-4-20250514
     base_url: https://api.anthropic.com
     api_key: your-api-key-here
@@ -20,3 +21,15 @@ options:
   command_output_max_chars: 30000
   search_max_results: 200
   enable_sub_agent_background: true
+
+# Optional top-level settings. Leave commented to inherit the selected provider
+# and avoid automatic commands. Each route refers to one configured provider name.
+# subagent_models:
+#   haiku: primary
+#   review: primary
+#
+# In a trusted project, enable command_execution_enabled above to allow checks.
+# The regular execution permissions, hooks and timeouts still apply.
+# verification:
+#   command: "mvn -o test"
+#   max_checks: 2   # 1 to 5 automatic checks per run, default 2

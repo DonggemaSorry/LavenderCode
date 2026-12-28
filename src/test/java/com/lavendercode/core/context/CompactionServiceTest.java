@@ -57,6 +57,19 @@ class CompactionServiceTest {
     }
 
     @Test
+    void failedOpeningOfSummaryStreamCountsAsOneAttemptWithoutUsage() {
+        SessionManager sm = new InMemorySessionManager();
+        sm.addUserMessage("keep");
+        LlmProvider provider = mock(LlmProvider.class);
+        when(provider.streamChat(anyList(), any(), eq(List.of())))
+            .thenThrow(new IllegalStateException("unavailable"));
+        CompactResult result = buildService(sm, provider).compact(CompactTrigger.MANUAL, List.of());
+        assertThat(result.success()).isFalse();
+        assertThat(result.summaryUsage()).isEqualTo(new SummaryUsage(1, 0, 0, 0));
+        assertThat(sm.getHistory().getFirst().content()).isEqualTo("keep");
+    }
+
+    @Test
     void summaryRequestHasNoTools() {
         SessionManager sm = new InMemorySessionManager();
         sm.addUserMessage("hello");

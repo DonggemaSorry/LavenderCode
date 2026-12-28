@@ -44,6 +44,10 @@ class TaskProgressTest {
             assertThat(saved.continuationPrompt()).contains("write_file result.txt · 成功", "尚未验证");
 
             progress.complete();
+            assertThat(TaskProgress.load(session).finished()).isFalse();
+            progress.afterBatch(List.of(new ToolCall("test","execute_command",Map.of("command","mvn test"))),
+                List.of(ToolResult.success("verified", "")));
+            progress.complete();
             assertThat(TaskProgress.load(session).finished()).isTrue();
         } finally {
             if (previous == null) ToolRegistry.unregister(write.name());

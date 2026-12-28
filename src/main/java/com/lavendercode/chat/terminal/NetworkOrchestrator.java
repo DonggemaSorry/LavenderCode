@@ -207,7 +207,7 @@ public class NetworkOrchestrator {
         this.memoryService = null;
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
-        this.taskManager = new TaskManager();
+        this.taskManager = new TaskManager(tokenAccumulator.ledger());
         this.taskNotificationQueue = new TaskNotificationQueue();
         this.foregroundTracker = new ForegroundSubAgentTracker();
         this.taskManager.subscribeDone(taskNotificationQueue::offer);
@@ -268,10 +268,11 @@ public class NetworkOrchestrator {
         this.memoryService = memoryService != null
             ? memoryService
             : new MemoryService(projectRoot, Path.of(System.getProperty("user.home")));
+        this.memoryService.setUsageLedger(tokenAccumulator.ledger());
         this.memoryIndexSupplier = this.memoryService::currentIndex;
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
-        this.taskManager = new TaskManager();
+        this.taskManager = new TaskManager(tokenAccumulator.ledger());
         this.taskNotificationQueue = new TaskNotificationQueue();
         this.foregroundTracker = new ForegroundSubAgentTracker();
         this.taskManager.subscribeDone(taskNotificationQueue::offer);
@@ -397,6 +398,7 @@ public class NetworkOrchestrator {
                 safePut(new RenderEvent.AddSystemMessage("[" + c.message() + "]"));
             }
             case ContextEvent.Compacted c -> {
+                tokenAccumulator.ledger().summary(c.summaryUsage());
                 safePut(new RenderEvent.AddSystemMessage(
                     "[已压缩，估算 " + c.tokensBefore() + " → " + c.tokensAfter() + " tokens"
                         + c.summaryUsage().description() + "]"));
@@ -410,8 +412,10 @@ public class NetworkOrchestrator {
                     .build();
                 dispatchHook(HookEvent.PostCompact, payload);
             }
-            case ContextEvent.CompactFailed f ->
+            case ContextEvent.CompactFailed f -> {
+                tokenAccumulator.ledger().summary(f.summaryUsage());
                 safePut(new RenderEvent.AddSystemMessage("[压缩失败: " + f.reason() + f.summaryUsage().description() + "]"));
+            }
         }
     }
 
@@ -453,7 +457,7 @@ public class NetworkOrchestrator {
                     }
                     case InputEvent.CyclePermissionMode __ -> {
                         modeManager.cycleMode();
-                        int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
+                        int tokens = tokenAccumulator.getTotal();
                         safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, null, tokens));
                     }
                     case InputEvent.HitlChoice hc -> hitlCoordinator.complete(hc.prompt(), hc.choice());
@@ -600,7 +604,7 @@ public class NetworkOrchestrator {
             }
         }
 
-        tokenAccumulator.reset();
+        if (previous == null) tokenAccumulator.startTask();
         deltaBuffer.forceFlush();
         safePut(new RenderEvent.AddUserMessage(previous == null ? message : "/continue"));
         lastUserMessage = previous == null ? message : previous.request();
@@ -637,6 +641,12 @@ public class NetworkOrchestrator {
             try {
                 progress.begin(previous != null);
                 loopRef.run(message, event -> {
+                    if (event instanceof AgentEvent.Stopped stop
+                            && (stop.reason() == AgentEvent.StopReason.VERIFICATION_REQUIRED
+                            || stop.reason() == AgentEvent.StopReason.VERIFICATION_FAILED)) {
+                        onAgentEvent(new AgentEvent.Stopped(stop.reason(), stop.message() + "\n" + progress.report()));
+                        return;
+                    }
                     onAgentEvent(event);
                     if (event instanceof AgentEvent.Complete || event instanceof AgentEvent.Stopped
                             || event instanceof AgentEvent.Error) {
@@ -647,7 +657,7 @@ public class NetworkOrchestrator {
                 deltaBuffer.forceFlush();
                 stopTimer();
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
-                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
+                    tokenAccumulator.getTotal()));
                 safePut(new RenderEvent.FinalizeMessage());
                 safePut(new RenderEvent.AddSystemMessage("[Error] " + e.getMessage()));
                 showTaskEvidence(progress);
@@ -673,7 +683,7 @@ public class NetworkOrchestrator {
             case AgentEvent.RoundStart rs ->
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName,
                     "第 " + rs.round() + " 轮 · 等待模型",
-                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
+                    tokenAccumulator.getTotal()));
             case AgentEvent.Content c ->
                 deltaBuffer.append(new DeltaBuffer.BufferedEvent(
                     DeltaBuffer.BufferedEvent.Type.CONTENT_DELTA, c.text(), 0));
@@ -693,13 +703,13 @@ public class NetworkOrchestrator {
             case AgentEvent.Usage u ->
                 safePut(new RenderEvent.StatusUpdate(
                     modeManager.displayLabel(), modelName, null,
-                    u.inputTokens() + u.outputTokens()));
+                    (int) Math.min(Integer.MAX_VALUE, (long) u.inputTokens() + u.outputTokens())));
             case AgentEvent.RoundEnd re -> { /* no-op */ }
             case AgentEvent.Complete c -> {
                 deltaBuffer.forceFlush();
                 long seconds = stopTimer();
                 turnCount++;
-                int finalTokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
+                int finalTokens = tokenAccumulator.getTotal();
                 safePut(new RenderEvent.StatusUpdate(
                     modeManager.displayLabel(), modelName, "已完成 (" + seconds + "s)", finalTokens));
                 safePut(new RenderEvent.FinalizeMessage());
@@ -711,8 +721,13 @@ public class NetworkOrchestrator {
             case AgentEvent.Stopped s -> {
                 deltaBuffer.forceFlush();
                 stopTimer();
-                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "已停止",
-                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
+                String status = switch (s.reason()) {
+                    case VERIFICATION_REQUIRED -> "待验证";
+                    case VERIFICATION_FAILED -> "验证未通过";
+                    default -> "已停止";
+                };
+                safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, status,
+                    tokenAccumulator.getTotal()));
                 safePut(new RenderEvent.FinalizeMessage());
                 safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
             }
@@ -720,7 +735,7 @@ public class NetworkOrchestrator {
                 deltaBuffer.forceFlush();
                 stopTimer();
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, "请求失败",
-                    tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput()));
+                    tokenAccumulator.getTotal()));
                 safePut(new RenderEvent.FinalizeMessage());
                 safePut(new RenderEvent.AddSystemMessage("[Error] " + e.message()));
             }
@@ -762,8 +777,8 @@ public class NetworkOrchestrator {
                 throw new IOException("无效的会话目录");
             }
             Path jsonl = directory.resolve("conversation.jsonl");
-            RestoreResult result = SessionRestorer.restore(
-                jsonl, contextManager, contextWindow(), new TokenEstimator());
+            // The context manager still points to the old conversation until replaceHistory below.
+            RestoreResult result = SessionRestorer.restore(jsonl, null, contextWindow(), null);
 
             String reminder = result.timeSpanReminderOrNull();
             List<Message> messagesForHistory = withoutTrailingReminder(result.messages(), reminder);
@@ -800,8 +815,9 @@ public class NetworkOrchestrator {
                 dispatchHook(HookEvent.SessionEnd, sessionPayload(HookEvent.SessionEnd));
                 hookEngine.clearOnce();
             }
-            boolean compacted = result.compacted()
-                || SessionRestorer.maybeCompact(sessionManager, contextManager, contextWindow(), new TokenEstimator());
+            tokenAccumulator.reset();
+            boolean compacted = SessionRestorer.maybeCompact(sessionManager, contextManager, contextWindow(),
+                new TokenEstimator(), tokenAccumulator.ledger()::summary);
             int count = sessionManager.getMessageCount();
             safePut(new RenderEvent.AddSystemMessage(
                 "[已恢复会话 " + sessionId + "，共 " + count + " 条消息" + (compacted ? "，已压缩上下文" : "") + "]"));
@@ -894,6 +910,7 @@ public class NetworkOrchestrator {
             List<ToolDefinition> toolDefs = ToolDescriptionEnhancer.enhance(
                 modeManager.getToolDefinitions(options.toolSystemEnabled()));
             var result = contextManager.runCompaction(CompactTrigger.MANUAL, toolDefs);
+            tokenAccumulator.ledger().summary(result.summaryUsage());
             if (result.success()) {
                 safePut(new RenderEvent.AddSystemMessage(
                     "[手动压缩完成，估算 " + result.tokensBefore() + " → " + result.tokensAfter() + " tokens"
@@ -958,7 +975,7 @@ public class NetworkOrchestrator {
 
     private synchronized void publishTimerTick(ResponseTimer timer) {
         if (currentTimer != timer) return;
-        int tokens = tokenAccumulator.getTotalInput() + tokenAccumulator.getTotalOutput();
+        int tokens = tokenAccumulator.getTotal();
         safePut(new RenderEvent.StatusUpdate(
             modeManager.displayLabel(), modelName, "处理中 (" + timer.elapsedSeconds() + "s)", tokens));
     }

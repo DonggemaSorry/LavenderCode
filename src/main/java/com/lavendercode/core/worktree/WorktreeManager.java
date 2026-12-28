@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import java.io.IOException;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
@@ -89,13 +88,8 @@ public final class WorktreeManager {
             }
         }
 
-        try {
-            git.run(repoRoot, List.of(
-                "worktree", "add", "-B", branch, wtPath.toString(), baseRef));
-        } catch (RuntimeException e) {
-            deleteRecursivelyQuiet(wtPath);
-            throw e;
-        }
+        // A branch left by a previous checkout may contain the only copy of a teammate's commits.
+        git.run(repoRoot, List.of("worktree", "add", "-b", branch, wtPath.toString(), baseRef));
         WorktreeSetup.perform(repoRoot, wtPath, git);
         String head = git.run(wtPath, List.of("rev-parse", "HEAD"));
         Worktree wt = new Worktree(name, wtPath.toAbsolutePath().normalize(), branch, baseRef, head,
@@ -151,12 +145,12 @@ public final class WorktreeManager {
                         "Worktree 有未提交修改或新增提交，已拒绝删除以保护变更: " + name);
                 }
             }
-            currentSession = null;
-            persistSession(null);
             if (action == ExitAction.REMOVE) {
-                removeLocked(name, wt, true);
+                removeLocked(name, wt, opts);
                 return new ExitReport(true, wt.path().toString(), wt.branch());
             }
+            currentSession = null;
+            persistSession(null);
             return new ExitReport(false, wt.path().toString(), wt.branch());
         } finally {
             lock.unlock();
@@ -181,11 +175,7 @@ public final class WorktreeManager {
                 throw new WorktreeHasChangesException(
                     "Worktree 有未提交修改或新增提交，已拒绝删除以保护变更: " + name);
             }
-            if (currentSession != null && name.equals(currentSession.worktreeName())) {
-                currentSession = null;
-                persistSession(null);
-            }
-            removeLocked(name, wt, true);
+            removeLocked(name, wt, opts);
         } finally {
             lock.unlock();
         }
@@ -206,7 +196,7 @@ public final class WorktreeManager {
             lock.unlock();
         }
         if (!hasWorktreeChanges(wt.path(), wt.headCommit())) {
-            remove(name, ExitOptions.discard());
+            remove(name, ExitOptions.keepSafe());
             return new CleanupReport(false, wt.path(), wt.branch());
         }
         return new CleanupReport(true, wt.path(), wt.branch());
@@ -251,7 +241,7 @@ public final class WorktreeManager {
                     if (hasUnpushedCommits(dir)) {
                         continue;
                     }
-                    remove(name, ExitOptions.discard());
+                    remove(name, ExitOptions.keepSafe());
                     removed.add(name);
                 } catch (Exception e) {
                     System.err.println("WARN: sweepStale 跳过 " + flat + ": " + e.getMessage());
@@ -265,7 +255,7 @@ public final class WorktreeManager {
 
     boolean hasWorktreeChanges(Path wtPath, String baseCommit) {
         try {
-            String st = git.run(wtPath, List.of("status", "--porcelain"));
+            String st = git.run(wtPath, List.of("status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"));
             if (!st.isBlank()) {
                 return true;
             }
@@ -292,36 +282,80 @@ public final class WorktreeManager {
         }
     }
 
-    private void removeLocked(String name, Worktree wt, boolean alreadyHoldingLock) {
-        Runnable body = () -> {
-            try {
-                git.run(repoRoot, List.of("worktree", "remove", "--force", wt.path().toString()));
-            } catch (Exception e) {
-                deleteRecursivelyQuiet(wt.path());
+    public record TeamCheckout(String name, Path path, String branch) {}
+
+    /** Preflight the whole team. No force flag or recursive filesystem fallback on this path. */
+    public void removeMergedTeamWorktrees(List<TeamCheckout> checkouts) {
+        lock.lock();
+        try {
+            List<String> blocked = new ArrayList<>();
+            List<Worktree> clean = new ArrayList<>();
+            for (TeamCheckout checkout : checkouts) {
+                try {
+                    Worktree wt = checkedTeamWorktree(checkout);
+                    if (wt != null) clean.add(wt);
+                } catch (RuntimeException | IOException e) {
+                    blocked.add(checkout.name() + " · " + checkout.branch() + " · " + checkout.path()
+                        + " · " + e.getMessage());
+                }
             }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
+            if (!blocked.isEmpty()) {
+                throw new WorktreeHasChangesException("已保留团队，请先核对文件与分支，保存并合并后重试\n"
+                    + String.join("\n", blocked));
             }
-            try {
-                git.run(repoRoot, List.of("branch", "-D", wt.branch()));
-            } catch (Exception ignored) {
-                // branch may already be gone
+            for (Worktree wt : clean) removeLocked(wt.name(), wt, ExitOptions.keepSafe());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Worktree checkedTeamWorktree(TeamCheckout checkout) throws IOException {
+        String name = checkout.name();
+        WorktreeSlug.validate(name);
+        String flat = WorktreeSlug.flatten(name);
+        Path path = worktreeDir.resolve(flat);
+        String branch = "worktree-" + flat;
+        if (!path.equals(checkout.path().toAbsolutePath().normalize()) || !branch.equals(checkout.branch())) {
+            throw new IllegalStateException("所属项目或分支不匹配");
+        }
+        if (currentSession != null && name.equals(currentSession.worktreeName())) {
+            throw new IllegalStateException("正在使用此工作区，请先退出");
+        }
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+            // Already removed explicitly, or an earlier attempt got part-way through.
+            if (!git.run(repoRoot, List.of("branch", "--list", branch)).isBlank()) {
+                throw new IllegalStateException("目录缺失，分支仍在，请先核对分支");
             }
             active.remove(name);
-            deleteRecursivelyQuiet(wt.path());
-        };
-        if (alreadyHoldingLock) {
-            body.run();
-        } else {
-            lock.lock();
-            try {
-                body.run();
-            } finally {
-                lock.unlock();
-            }
+            return null;
         }
+        if (!path.toRealPath().equals(repoRoot.toRealPath().resolve(repoRoot.relativize(path)))
+                || !Files.isRegularFile(path.resolve(".git"), LinkOption.NOFOLLOW_LINKS)
+                || !branch.equals(git.run(path, List.of("symbolic-ref", "--short", "HEAD")))) {
+            throw new IllegalStateException("工作区身份或当前分支不匹配");
+        }
+        // Compare against the project HEAD, not a baseline reconstructed from the member's tip at restart.
+        String base = git.run(repoRoot, List.of("rev-parse", "HEAD"));
+        if (hasWorktreeChanges(path, base)) {
+            throw new WorktreeHasChangesException("存在未保存文件、未合并提交或 Git 状态无法确认");
+        }
+        return new Worktree(name, path, branch, "HEAD", base, Instant.now(), false);
+    }
+
+    private void removeLocked(String name, Worktree wt, ExitOptions opts) {
+        boolean discard = opts.discardChanges();
+        if (!discard && hasWorktreeChanges(wt.path(), wt.headCommit())) {
+            throw new WorktreeHasChangesException("工作区状态已变更，保留 " + name + " · " + wt.branch());
+        }
+        git.run(repoRoot, discard
+            ? List.of("worktree", "remove", "--force", wt.path().toString())
+            : List.of("worktree", "remove", wt.path().toString()));
+        active.remove(name);
+        if (currentSession != null && name.equals(currentSession.worktreeName())) {
+            currentSession = null;
+            persistSession(null);
+        }
+        git.run(repoRoot, List.of("branch", discard ? "-D" : "-d", wt.branch()));
     }
 
     private Worktree recoverFromFilesystem(String name, Path wtPath, String branch,
@@ -450,28 +484,6 @@ public final class WorktreeManager {
             return git.run(cwd, args);
         } catch (Exception e) {
             return fallback;
-        }
-    }
-
-    private static void deleteRecursivelyQuiet(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
-        try {
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.deleteIfExists(file);
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-                    Files.deleteIfExists(dir);
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException ignored) {
         }
     }
 

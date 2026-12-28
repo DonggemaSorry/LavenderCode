@@ -114,7 +114,10 @@ class SubAgentLoopRunnerTest {
             dispatched.set(true);
             return List.of(ToolResult.success("unexpected", ""));
         }, 1);
-        runner.runToCompletion(session, ToolRegistry.export(), "inspect", new AtomicBoolean());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            runner.runToCompletion(session, ToolRegistry.export(), "inspect", new AtomicBoolean()))
+            .isInstanceOf(com.lavendercode.core.task.TaskFailure.class)
+            .hasMessageContaining("最大轮数");
         assertThat(dispatched.get()).isFalse();
         assertThat(session.getHistory().getLast().toolResults().getFirst().errorCategory()).isEqualTo("PERMISSION_DENIED");
     }

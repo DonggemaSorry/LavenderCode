@@ -26,7 +26,8 @@ public class RoundCollector {
     public RoundResult consume(StreamEventIterator iter, AtomicBoolean cancelFlag) {
         // finally 兜底关闭：任何退出路径都必须释放 HTTP 连接（close 幂等）
         try {
-            while (iter.hasNext() && !cancelFlag.get()) {
+            while (!cancelFlag.get() && iter.hasNext()) {
+                if (cancelFlag.get()) break;
                 StreamEvent se = iter.next();
                 switch (se) {
                     case StreamEvent.ContentDelta cd -> {
@@ -63,10 +64,16 @@ public class RoundCollector {
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
+                        if (!accumulator.isEmpty()) {
+                            failure = new StreamEvent.StreamError("工具参数流不完整", 0);
+                        }
                         return finish();
                     }
                     case StreamEvent.ThinkingDelta td -> { /* discard */ }
                 }
+            }
+            if (!cancelFlag.get()) {
+                failure = new StreamEvent.StreamError("响应中途结束，未收到完成事件", 0);
             }
             return finish();
         } finally {

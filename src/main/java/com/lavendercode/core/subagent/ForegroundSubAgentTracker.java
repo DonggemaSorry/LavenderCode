@@ -62,18 +62,18 @@ public final class ForegroundSubAgentTracker {
             run.timeoutFuture().cancel(false);
         }
         List<Message> seed = run.conversationOut() != null ? run.conversationOut().get() : null;
-        String taskId = taskManager.adoptRunning(
-            name != null ? name : run.description(),
-            run.cancelFlag(),
+        String taskId = taskManager.launch(
             () -> {
                 try {
                     return run.future().get();
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    if (e.getCause() instanceof Exception cause) throw cause;
+                    if (e.getCause() instanceof Error fatal) throw fatal;
+                    throw e;
                 }
             },
-            seed,
-            run.conversationOut());
+            name != null ? name : run.description(), seed, run.conversationOut(), run.cancelFlag(),
+            new com.lavendercode.core.task.BackgroundTask.Origin(run.def().name(), null, run.def().model()));
         current = null;
         run.adopted().complete(taskId);
         return taskId;

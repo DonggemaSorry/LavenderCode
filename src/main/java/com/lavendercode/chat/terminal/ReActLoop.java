@@ -104,6 +104,11 @@ public class ReActLoop {
         var allowedTools = toolDefs.stream().map(ToolDefinition::name)
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
         int unknownStreak = 0;
+        var policy = config == null ? null : config.verification();
+        String expectedCheck = policy == null ? null : policy.command();
+        boolean autoCheck = policy != null && taskProgress != null && config.options().commandExecutionEnabled()
+            && allowedTools.contains("execute_command") && (modeManager == null || !modeManager.isPlanMode());
+        int checksRun = 0;
         var guidance = allowedTools.contains("edit_file") || allowedTools.contains("write_file")
             ? new RepairGuidance() : null;
         int failedRoundStreak = 0;
@@ -150,9 +155,12 @@ public class ReActLoop {
                 if (guidance != null && iteration > 1) {
                     history = guidance.forRequest(history, maxIterations - iteration + 1);
                 }
-                StreamEventIterator iter = (promptCtx != null)
-                    ? provider.streamChat(history, config, toolDefs, promptCtx)
-                    : provider.streamChat(history, config, toolDefs);
+                var messages = history;
+                var prompt = promptCtx;
+                var meter = tokenAccumulator.ledger().main(streamRetries > 0 || emergencyRetried);
+                StreamEventIterator iter = meter.open(() -> prompt != null
+                    ? provider.streamChat(messages, config, toolDefs, prompt)
+                    : provider.streamChat(messages, config, toolDefs));
                 RoundCollector collector = new RoundCollector(sink);
                 result = collector.consume(iter, cancelFlag);
 
@@ -195,7 +203,6 @@ public class ReActLoop {
             }
 
             // 4. Token usage
-            tokenAccumulator.add(result.inputTokens(), result.outputTokens());
             contextManager.onUsage(result);
             sink.accept(new AgentEvent.Usage(tokenAccumulator.getTotalInput(), tokenAccumulator.getTotalOutput()));
 
@@ -203,6 +210,11 @@ public class ReActLoop {
             if (result.noTools()) {
                 sessionManager.addAssistantMessage(result.fullText());
                 if (taskProgress != null) {
+                    var verdict = taskProgress.acceptance(expectedCheck);
+                    if (verdict == TaskEvidence.Acceptance.REQUIRED || verdict == TaskEvidence.Acceptance.FAILED) {
+                        stopForVerification(sink, verdict, expectedCheck, iteration);
+                        return;
+                    }
                     taskProgress.complete();
                 }
                 sink.accept(new AgentEvent.Complete());
@@ -218,24 +230,8 @@ public class ReActLoop {
             }
 
             // 7. Execute tools
-            if (taskProgress != null) {
-                taskProgress.beforeBatch(result.toolCalls());
-            }
-            List<ToolResult> toolResults = batchExecutor.execute(result.toolCalls(), sink, cancelFlag,
-                taskProgress, allowedTools);
-            for (int i = 0; i < result.toolCalls().size(); i++) {
-                ToolCall tc = result.toolCalls().get(i);
-                sink.accept(new AgentEvent.ToolResultReady(tc.id(), toolResults.get(i)));
-            }
-
-            contextManager.recordFileReads(result.toolCalls(), toolResults);
+            List<ToolResult> toolResults = executeBatch(result.toolCalls(), sink, allowedTools);
             if (guidance != null) guidance.observe(result.toolCalls(), toolResults);
-
-            // 8. Atomic write to history
-            sessionManager.addToolMessages(result.toolCalls(), toolResults);
-            if (taskProgress != null) {
-                taskProgress.afterBatch(result.toolCalls(), toolResults);
-            }
 
             // 9. Cancel after execution
             if (cancelFlag.get()) {
@@ -250,6 +246,34 @@ public class ReActLoop {
                         : "工具操作结果待核查。确认实际影响后输入 /continue --checked 继续"));
                 dispatchStopHook(iteration);
                 return;
+            }
+
+            // Only a fresh, successful edit can trigger an automatic check. Use the
+            // same permission, hook, timeout and checkpoint path as an explicit call.
+            if (autoCheck && needsCheck(result.toolCalls(), toolResults, expectedCheck)) {
+                if (checksRun >= policy.maxChecks()) {
+                    stopForVerification(sink, TaskEvidence.Acceptance.REQUIRED, expectedCheck, iteration);
+                    return;
+                }
+                checksRun++;
+                var check = new ToolCall("verify_" + java.util.UUID.randomUUID(), "execute_command",
+                    Map.of("command", expectedCheck));
+                sink.accept(new AgentEvent.ToolCallStart(check.id(), check.name()));
+                sink.accept(new AgentEvent.ToolCallEnd(check));
+                ToolResult checked = executeBatch(List.of(check), sink, allowedTools).getFirst();
+                if (cancelFlag.get() || !taskProgress.unconfirmedOperations().isEmpty()) {
+                    boolean uncertain = !taskProgress.unconfirmedOperations().isEmpty();
+                    sink.accept(new AgentEvent.Stopped(uncertain ? AgentEvent.StopReason.UNCERTAIN_TOOL_EFFECT
+                        : AgentEvent.StopReason.USER_CANCELLED, uncertain
+                        ? "验证结果待核查。确认实际影响后输入 /continue --checked 继续" : "用户中断"));
+                    dispatchStopHook(iteration);
+                    return;
+                }
+                if (!checked.success() && (!"COMMAND_FAILED".equals(checked.errorCategory())
+                        || checksRun >= policy.maxChecks())) {
+                    stopForVerification(sink, taskProgress.acceptance(expectedCheck), expectedCheck, iteration);
+                    return;
+                }
             }
 
             // 10. Max iterations (checked before unknown tools — system limit takes priority)
@@ -285,6 +309,35 @@ public class ReActLoop {
 
             sink.accept(new AgentEvent.RoundEnd(iteration));
         }
+    }
+
+    private List<ToolResult> executeBatch(List<ToolCall> calls, Consumer<AgentEvent> sink,
+                                          java.util.Set<String> allowedTools) {
+        if (taskProgress != null) taskProgress.beforeBatch(calls);
+        List<ToolResult> results = batchExecutor.execute(calls, sink, cancelFlag, taskProgress, allowedTools);
+        for (int i = 0; i < calls.size(); i++) {
+            sink.accept(new AgentEvent.ToolResultReady(calls.get(i).id(), results.get(i)));
+        }
+        contextManager.recordFileReads(calls, results);
+        sessionManager.addToolMessages(calls, results);
+        if (taskProgress != null) taskProgress.afterBatch(calls, results);
+        return results;
+    }
+
+    private boolean needsCheck(List<ToolCall> calls, List<ToolResult> results, String command) {
+        if (taskProgress.acceptance(command) != TaskEvidence.Acceptance.REQUIRED
+                || results.stream().anyMatch(r -> !r.success())) return false;
+        return calls.stream().anyMatch(c -> "write_file".equals(c.name()) || "edit_file".equals(c.name()));
+    }
+
+    private void stopForVerification(Consumer<AgentEvent> sink, TaskEvidence.Acceptance verdict,
+                                     String command, int iteration) {
+        boolean failed = verdict == TaskEvidence.Acceptance.FAILED;
+        String message = failed ? "验证未通过" : "本次修改尚未验证";
+        if (command != null) message += " · 预期命令 " + command;
+        sink.accept(new AgentEvent.Stopped(failed ? AgentEvent.StopReason.VERIFICATION_FAILED
+            : AgentEvent.StopReason.VERIFICATION_REQUIRED, message + "。输入 /continue 继续"));
+        dispatchStopHook(iteration);
     }
 
     private boolean allUnknown(List<ToolCall> calls) {

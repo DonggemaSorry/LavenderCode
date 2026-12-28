@@ -19,7 +19,8 @@ LavenderCode 是一款运行在本地终端中的 **AI 编程助手**（Java 21 
 | **MCP** | 接入外部 MCP 工具（stdio / HTTP） |
 | **记忆与指令** | `LAVENDERCODE.md` + 自动笔记 + 会话恢复 |
 | **上下文压缩** | 自动压缩 + `/compact` 手动压缩 |
-| **子 Agent** | `Agent` 工具委派；后台任务管理 |
+| **任务验收** | 修改后跟踪验证结果，失败或未验证时保留进度。可选自动执行测试 |
+| **子 Agent** | 按角色选择模型，区分失败、超时、轮次耗尽和取消，按角色和模型汇总用量 |
 | **Agent Team** | 进程内队员、共享任务、邮箱和 `/team` 管理 |
 | **Worktree** | Git Worktree 隔离写盘；`/worktree` 管理 |
 | **Hooks** | 生命周期 YAML 钩子；可拦截工具/提示 |
@@ -83,7 +84,7 @@ providers:
     context_window: 128000      # 可选；省略则 Anthropic 200K / OpenAI 128K
 ```
 
-配置多个 Provider 时，启动会交互选择。
+配置多个 Provider 时，启动会交互选择。选中的 Provider 用于主对话及默认继承的子任务。给需要单独路由的 Provider 设置唯一的 `name`，见下文「子 Agent」。
 
 ### Options
 
@@ -139,7 +140,7 @@ providers:
 | `/undo` | | 撤销最近任务记录的文件变更 |
 | `/review` | | 请求 AI 审查近期代码变更 |
 | `/session` | | 显示当前会话 ID / 存档路径 |
-| `/status` | | 模式、Token、工具数、记忆、模型等 |
+| `/status` | | 模式、工具、模型，以及当前任务和本次会话的 Token 明细与上报次数 |
 | `/memory` | | 已加载记忆文件列表 |
 | `/permission` | | 当前权限模式 |
 | `/hooks` | | 已加载 Hook 规则 |
@@ -262,9 +263,27 @@ mcp_servers:
 
 约每 5 轮或用户说「记住」等会触发记忆更新。用 `/memory` 查看，`/resume` 恢复历史会话（约 30 天清理）。
 
-任务结束时会显示文件工具确认的写入和可识别的直接测试命令结果。文件工具再次写入或出现结果待核查的写操作后，之前的验证会标为旧结果。Shell 脚本和外部工具造成的文件变动需要另外核对。
+#### 修改后如何判断任务完成
 
-持久化会话会在对应目录保存 `task-progress.json`。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。若检查点包含结果待确认的操作，先核查实际影响，再输入 `/continue --checked`。直接验证命令明确以非零状态退出时，Agent 可以根据失败结果继续修复。遇到超时或结果丢失等不确定情况时会暂停等待核查。
+纯问答可以直接结束。主任务用 `write_file` 或 `edit_file` 成功写入后，需要在工作区内运行可识别的测试命令并成功退出。再次写入后，先前通过的验证会过期。即使模型说“已完成”，没有新验证、验证失败或只运行了测试收集命令时，修改仍保留为待处理，可用 `/continue` 继续。单独执行测试失败时也会保留进度。
+
+默认不自动运行命令。信任项目和构建脚本后，可在 `config.yaml` 中合并以下设置，注意保留原有的 `options` 字段。
+
+```yaml
+options:
+  tool_system_enabled: true
+  command_execution_enabled: true
+verification:
+  command: "mvn -o test"
+  max_checks: 2
+```
+
+- 配置了 `verification` 后，只认任务根目录下与 `command` 一致的成功记录。每批文件工具写入成功且仍缺少验证时，会尝试补跑一次。失败日志进入对话，模型可以按日志修复再测。每次运行最多自动执行 `max_checks` 次，默认 2 次，范围 1 到 5。`/continue` 开始新的运行。
+- 自动测试走正常的权限、Hooks、超时和检查点流程。计划模式、禁用命令或工具不可用时不自动执行。被拒绝后会暂停。超时或结果不明时先检查实际影响，`/continue --checked` 只确认你已核查操作，仍需通过新的验证。
+- 支持的固定命令包括 `mvn test`、`mvn verify`、`mvn -o test`、`mvn -o verify`、`./mvnw test`、`./mvnw verify`、`mvnw.cmd test`、`mvnw.cmd verify`、`gradle test`、`./gradlew test`、`gradlew.bat test`、`npm test`、`pnpm test`、`yarn test`、`go test ./...`、`cargo test`、`dotnet test`、`pytest`、`python -m pytest`、`python3 -m pytest` 和 `python -m unittest`。不接受拼接命令。
+- 验证依据是工具记录、工作目录和退出码。它无法保证断言充分或确实发现了测试。Shell、MCP、子任务及外部程序产生的文件变更仍需人工检查，尤其要核对测试通过后是否又有改动。
+
+持久化会话会在对应目录保存 `task-progress.json`。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。
 
 Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记录的普通文件变更。用 `/export-patch my-task.patch` 导出完整补丁，然后在目标工作树根目录运行 `git apply -p2 my-task.patch`。`/undo` 恢复写入和编辑工具修改的文件，保留任务开始前的文件内容以及 Git 暂存区。相关文件后来又被修改、Git 分支或提交发生变化、或记录不完整时，撤销会被拒绝。
 
@@ -305,9 +324,23 @@ Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。
 - `~/.lavendercode/agents/`
 - `.lavendercode/agents/`
 
-（Markdown + frontmatter）
+角色采用 Markdown 和 YAML frontmatter。正文作为角色指令追加到系统提示中。项目中的角色可能影响请求内容，请先审阅来源和工具范围。
+
+角色的 `model` 可写 `inherit`、`haiku`、`sonnet`、`opus` 或自定义别名（如 `alias:review`）。`Agent` 调用可用前四种值覆盖角色默认值。模型别名通过主配置的顶层 `subagent_models` 指向 Provider 名称。例如，已配置名为 `fast` 的 Provider 时可以这样写。
+
+```yaml
+subagent_models:
+  haiku: fast
+  review: fast
+```
+
+未配置映射时沿用主模型并提示。映射目标不存在或重名时拒绝加载配置。角色不能直接指定地址或密钥。映射到其他服务会把子任务上下文交给该服务，请先核对数据范围。续派保留原角色和模型选择，团队队员使用 `TeamSendMessage`。
 
 用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。允许后台执行时，普通前台子 Agent 可按 Esc 转入后台并返回任务 ID。声明 Worktree 隔离的前台任务不自动转交后台。`TaskStop` 发出协作式取消请求，已写入的内容不会自动撤销。
+
+后台状态包括 `RUNNING`、`COMPLETED`、`FAILED`、`TIMED_OUT`、`LIMIT_REACHED` 和 `CANCELLED`。模型报错、断流和轮次耗尽都会明确标出。普通续派只接受同名任务中最近一次已成功结束且保留对话的任务。
+
+`/status` 按主请求、主请求重试、子 Agent、上下文摘要、记忆更新统计使用量，子 Agent 另按角色和实际模型展示。每次调用取最后一份累计用量，输入已经包含缓存部分。未上报的请求会单独标出，显示的 Token 仅包含已知部分。前台转后台不会重复计数。新任务重置任务计数，`/continue` 沿用原计数，`/clear` 或成功恢复会话后重新累计。统计保存在内存中，不回填历史账单。
 
 ### 7. Agent Team
 
@@ -326,7 +359,9 @@ Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。
 /team kill <member>
 ```
 
-**删队前先保留需要的改动。** `TeamDelete` 和 `/team delete` 会清理团队配置、会话目录，并尝试丢弃和移除成员的 Worktree。使用 `--force` 还会对活跃队员请求取消。
+**`--force` 只请求停止可确认归属的队员，不能丢弃代码。** `TeamDelete` 与 `/team delete` 先检查所有成员。仍在运行、工作区正在使用、存在未提交或被忽略的文件、提交未合入当前项目 HEAD、路径与分支不匹配，或无法确认状态时，会保留团队记录并提示原因。先保存、合并或移走要保留的内容，再重试。Git 拒绝移除时会停止清理，不会递归强删工作区。成员会话由正常会话清理流程处理。
+
+若已单独确认某个成员的改动及分支可以丢弃，才使用 `/worktree remove team-<团队名>/<成员名> --discard`。该操作会强制移除工作区并删除对应分支。随后再删除团队。
 
 当前只实现 `in-process` 后端。tmux 与 iTerm2 仅有环境检测，命中时可能导致建队失败。在这类环境中启动前请设置 `LAVENDERCODE_TEAM_BACKEND=in-process`。PowerShell 可用 `$env:LAVENDERCODE_TEAM_BACKEND = "in-process"`。
 
@@ -342,7 +377,7 @@ Shell 钩子从标准输入接收 JSON，也可以不读取输入直接退出。
 /worktree remove <slug> [--discard]
 ```
 
-目录：`.lavendercode/worktrees/`。角色可声明 `isolation: worktree` 自动隔离。有未提交变更时删除需 `--discard`。
+目录为 `.lavendercode/worktrees/`。角色可声明 `isolation: worktree` 自动隔离。默认保留含有修改、未跟踪或被忽略文件的工作区。
 
 ### 9. 上下文压缩
 
@@ -391,7 +426,31 @@ mvn verify
 ```powershell
 mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopRunnerTest,ToolFilterTest,OpenAIIntegrationTest,ReadFileToolTest,WriteFileToolTest,BenchmarkTest,SandboxLayerTest,GrepToolTest,WorktreeManagerTest,InputSystemTest,TerminalKeyReaderEofTest" test
 mvn "-Dtest=ToolExecutionSafetyTest,ExecuteCommandToolTest,TaskEvidenceTest,EditFileToolTest,ReActLoopTest,TokenEstimatorTest,RecentTailSelectorTest,CompactionServiceTest,DefaultContextManagerTest,BenchmarkTest" test
+mvn "-Dtest=TeamDeletionSafetyTest,TeamManagerTest,SubAgentOutcomeTest,TaskAcceptanceTest,SubAgentRoutingTest,AgentUsageAccountingTest" test
 ```
+
+### 多 Agent 离线回归
+
+[AgentReliabilityProbe.java](scripts/benchmarks/AgentReliabilityProbe.java) 用固定事件流验证任务状态、验收判断、角色传递和用量统计。先运行 `mvn verify`，再从项目根目录执行。脚本使用临时目录和模拟 Provider，不读取本地模型配置，不访问模型接口。
+
+```powershell
+$jar = "target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar"
+javac --release 21 -proc:none -encoding UTF-8 -cp $jar -d target/probe scripts/benchmarks/AgentReliabilityProbe.java
+java -cp "target/probe;$jar" com.lavendercode.chat.terminal.AgentReliabilityProbe
+```
+
+Linux 和 macOS 把类路径分隔符 `;` 换为 `:`。默认遇到回归以非零状态退出。对比旧版时，可将同一份探针编译到独立目录，使用旧 JAR 运行并追加 `--observe`，只记录差异。
+
+| 检查项 | `c55a793` | 当前实现 |
+|---|---:|---:|
+| 正常、503、超时、断流、轮次耗尽，状态正确数 | 1/5 | 5/5 |
+| 4 种异常中误报成功的数量 | 4 | 0 |
+| 未验证、失败、通过、通过后再修改，判断正确数 | 1/4 | 4/4 |
+| 子任务请求包含角色正文 | 0/32 | 32/32 |
+| 32 次主请求，记录量 / 样本上报量 | 480/480 | 480/480 |
+| 32 个并发子任务，记录量 / 样本上报量 | 0/480 | 480/480 |
+
+每个版本独立运行 3 次，结果一致。每次请求模拟两条累计用量事件，最后一条上报输入 10、输出 5。这里只验证程序能否正确处理固定输入，无法推断真实任务成功率、节省费用或并发加速比。
 
 ## 代码修复评测
 

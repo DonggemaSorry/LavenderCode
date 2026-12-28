@@ -4,9 +4,12 @@ import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.provider.LlmProvider;
 import com.lavendercode.core.provider.StreamEventIterator;
+import com.lavendercode.core.provider.UsageLedger;
 import com.lavendercode.core.team.IncomingMailHook;
 import com.lavendercode.core.team.PlanApprovalState;
 import com.lavendercode.core.team.TeammateContext;
+import com.lavendercode.core.task.TaskFailure;
+import com.lavendercode.core.task.TaskStatus;
 import com.lavendercode.core.tool.ToolCall;
 import com.lavendercode.core.tool.ToolDefinition;
 import com.lavendercode.core.tool.ToolRegistry;
@@ -26,6 +29,7 @@ public final class SubAgentLoopRunner {
     private final ToolBatchExecutor toolExecutor;
     private final int maxTurns;
     private final boolean planMode;
+    private final UsageLedger.Meter meter;
 
     public SubAgentLoopRunner(LlmProvider provider, LlmConfig config,
                               ToolBatchExecutor toolExecutor, int maxTurns) {
@@ -34,7 +38,13 @@ public final class SubAgentLoopRunner {
 
     SubAgentLoopRunner(LlmProvider provider, LlmConfig config, ToolBatchExecutor toolExecutor,
                        int maxTurns, boolean planMode) {
+        this(provider, config, toolExecutor, maxTurns, planMode, UsageLedger.Meter.NONE);
+    }
+
+    SubAgentLoopRunner(LlmProvider provider, LlmConfig config, ToolBatchExecutor toolExecutor,
+                       int maxTurns, boolean planMode, UsageLedger.Meter meter) {
         this.provider = provider;
+        this.meter = meter;
         this.config = config;
         this.toolExecutor = toolExecutor;
         this.maxTurns = maxTurns;
@@ -51,7 +61,6 @@ public final class SubAgentLoopRunner {
             var tool = ToolRegistry.get(d.name());
             return tool != null && (tool.isReadOnly() || (teammate && d.name().equals("TeamSendMessage")));
         }).toList() : List.<ToolDefinition>of();
-        String lastText = "";
         for (int iteration = 1; iteration <= maxTurns; iteration++) {
             if (cancelFlag.get()) {
                 break;
@@ -71,15 +80,15 @@ public final class SubAgentLoopRunner {
             }
             var available = planning ? planningTools : toolDefs;
             var allowed = available.stream().map(ToolDefinition::name).collect(java.util.stream.Collectors.toSet());
-            StreamEventIterator iter = provider.streamChat(session.getHistory(), config, available);
+            StreamEventIterator iter = meter.open(() -> provider.streamChat(session.getHistory(), config, available));
             StreamRoundCollector collector = new StreamRoundCollector();
             StreamRoundCollector.SubAgentRoundResult result = collector.consume(iter, cancelFlag);
 
             if (cancelFlag.get()) break;
             if (result.hasError()) {
-                return "Error: " + result.error();
+                throw new TaskFailure(result.timedOut() ? TaskStatus.TIMED_OUT : TaskStatus.FAILED, result.error());
             }
-            lastText = result.fullText();
+            String lastText = result.fullText();
 
             if (result.noTools()) {
                 if (!lastText.isBlank()) {
@@ -106,10 +115,7 @@ public final class SubAgentLoopRunner {
                 break;
             }
         }
-        if (!lastText.isBlank()) {
-            session.addAssistantMessage(lastText);
-            return lastText + "\n[达到最大轮数]";
-        }
-        return "[达到最大轮数]";
+        if (cancelFlag.get()) throw new TaskFailure(TaskStatus.CANCELLED, "子 Agent 已取消");
+        throw new TaskFailure(TaskStatus.LIMIT_REACHED, "子 Agent 达到最大轮数 " + maxTurns + "，任务未完成");
     }
 }

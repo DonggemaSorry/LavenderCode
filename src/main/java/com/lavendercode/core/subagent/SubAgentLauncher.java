@@ -74,12 +74,14 @@ public final class SubAgentLauncher {
             boolean teamCollab = ctx != null && !ctx.isLead();
             List<ToolDefinition> toolDefs = ToolFilter.filterDefinitions(def, fork, background, teamCollab);
             var kind = fork ? SubAgentCallContext.Kind.FORK : SubAgentCallContext.Kind.DEFINED;
-            String text = SubAgentCallContext.run(kind,
-                () -> runner.runToCompletion(session, toolDefs, prompt, cancelFlag));
-            if (conversationOut != null) {
-                conversationOut.set(List.copyOf(session.getHistory()));
+            try {
+                return SubAgentCallContext.run(kind,
+                    () -> runner.runToCompletion(session, toolDefs, prompt, cancelFlag));
+            } finally {
+                if (conversationOut != null) {
+                    conversationOut.set(List.copyOf(session.getHistory()));
+                }
             }
-            return text;
         };
     }
 }

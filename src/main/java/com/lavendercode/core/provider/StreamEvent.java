@@ -22,7 +22,11 @@ public sealed interface StreamEvent
     record ToolCallDelta(String toolCallId, String jsonFragment) implements StreamEvent {}
     record ToolCallEnd(String toolCallId, String toolName, Map<String, Object> parameters) implements StreamEvent {}
     record StreamComplete() implements StreamEvent {}
-    record StreamError(String message, int statusCode, boolean transientConnectionFailure) implements StreamEvent {
+    record StreamError(String message, int statusCode, boolean transientConnectionFailure,
+                       boolean timedOut) implements StreamEvent {
+        public StreamError(String message, int statusCode, boolean transientConnectionFailure) {
+            this(message, statusCode, transientConnectionFailure, statusCode == 408 || statusCode == 504);
+        }
         public StreamError(String message, int statusCode) {
             this(message, statusCode, false);
         }
@@ -30,7 +34,8 @@ public sealed interface StreamEvent
         public static StreamError connectionFailure(IOException error) {
             boolean transientFailure = error instanceof SocketTimeoutException
                 || error instanceof SocketException || error instanceof EOFException;
-            return new StreamError("Connection error: " + error.getMessage(), 0, transientFailure);
+            return new StreamError("Connection error: " + error.getMessage(), 0, transientFailure,
+                error instanceof SocketTimeoutException);
         }
 
         public boolean isRetryable() {
