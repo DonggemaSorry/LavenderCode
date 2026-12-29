@@ -86,7 +86,13 @@ public final class SubAgentLoopRunner {
 
             if (cancelFlag.get()) break;
             if (result.hasError()) {
-                throw new TaskFailure(result.timedOut() ? TaskStatus.TIMED_OUT : TaskStatus.FAILED, result.error());
+                TaskStatus status = switch (result.outputStop()) {
+                    case TRUNCATED -> TaskStatus.TRUNCATED;
+                    case FILTERED -> TaskStatus.FILTERED;
+                    case INCOMPLETE -> TaskStatus.INCOMPLETE;
+                    case null -> result.timedOut() ? TaskStatus.TIMED_OUT : TaskStatus.FAILED;
+                };
+                throw new TaskFailure(status, result.error());
             }
             String lastText = result.fullText();
 

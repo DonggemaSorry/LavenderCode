@@ -10,6 +10,7 @@ providers:
       budget_tokens: 4000
     context_window: 200000   # optional; omit for protocol default
 
+# Omitted numeric options keep the defaults below. Explicit values must be positive.
 options:
   max_tokens: 4096
   system_prompt: "You are a helpful AI assistant."
@@ -30,6 +31,8 @@ options:
 #
 # In a trusted project, enable command_execution_enabled above to allow checks.
 # The regular execution permissions, hooks and timeouts still apply.
+# A passing check needs current evidence of executed tests. For Maven, keep
+# Surefire/Failsafe XML reports in their standard directories.
 # verification:
 #   command: "mvn -o test"
 #   max_checks: 2   # 1 to 5 automatic checks per run, default 2

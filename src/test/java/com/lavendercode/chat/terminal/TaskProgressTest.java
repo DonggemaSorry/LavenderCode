@@ -46,7 +46,7 @@ class TaskProgressTest {
             progress.complete();
             assertThat(TaskProgress.load(session).finished()).isFalse();
             progress.afterBatch(List.of(new ToolCall("test","execute_command",Map.of("command","mvn test"))),
-                List.of(ToolResult.success("verified", "")));
+                List.of(ToolResult.success("verified", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0")));
             progress.complete();
             assertThat(TaskProgress.load(session).finished()).isTrue();
         } finally {

@@ -17,6 +17,9 @@ public final class TaskFailure extends IllegalStateException {
     public String toolCategory() {
         return switch (status) {
             case LIMIT_REACHED -> "SUBAGENT_LIMIT";
+            case TRUNCATED -> "SUBAGENT_TRUNCATED";
+            case FILTERED -> "SUBAGENT_FILTERED";
+            case INCOMPLETE -> "SUBAGENT_INCOMPLETE";
             case TIMED_OUT -> "TIMEOUT";
             case CANCELLED -> "CANCELLED_UNCERTAIN";
             default -> "SUBAGENT_ERROR";

@@ -4,8 +4,8 @@ import com.lavendercode.core.provider.Message;
 import com.lavendercode.core.provider.UsageLedger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -23,9 +23,22 @@ public final class TaskManager {
 
     private final ConcurrentHashMap<String, BackgroundTask> tasks = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
-    private final ConcurrentHashMap<String, Long> latestByName = new ConcurrentHashMap<>();
+    private record TaskName(String session, String name) {}
+    private final ConcurrentHashMap<TaskName, Long> latestByName = new ConcurrentHashMap<>();
     private final Object termination = new Object();
     private final CopyOnWriteArrayList<Consumer<BackgroundTask>> doneListeners = new CopyOnWriteArrayList<>();
+    private volatile String activeSession = "";
+    // Tool workers use fresh virtual threads. A nested fork inherits its parent's original session.
+    private final InheritableThreadLocal<String> workerSession = new InheritableThreadLocal<>();
+
+    public void switchSession(String sessionId) {
+        activeSession = Objects.requireNonNull(sessionId);
+    }
+
+    public String sessionId() {
+        String worker = workerSession.get();
+        return worker == null ? activeSession : worker;
+    }
 
     public String launch(Callable<String> work, String name) {
         return launch(work, name, null);
@@ -56,9 +69,10 @@ public final class TaskManager {
         AtomicBoolean cancel = cancelFlag != null ? cancelFlag : new AtomicBoolean(false);
         Instant start = Instant.now();
         BackgroundTask initial = new BackgroundTask(
-            id, name != null ? name : id, TaskStatus.RUNNING, start, null, null, null, cancel, conversation, origin);
+            id, name != null ? name : id, TaskStatus.RUNNING, start, null, null, null, cancel, conversation,
+            origin, sessionId());
         tasks.put(id, initial);
-        latestByName.merge(initial.name(), sequence, Long::max);
+        latestByName.merge(new TaskName(initial.sessionId(), initial.name()), sequence, Long::max);
 
         Thread.startVirtualThread(() -> runWork(initial, work, conversationOut));
         return id;
@@ -68,10 +82,13 @@ public final class TaskManager {
                          AtomicReference<List<Message>> conversationOut) {
         String result = null;
         Throwable problem = null;
+        workerSession.set(start.sessionId());
         try {
             result = work.call();
         } catch (Throwable e) {
             problem = e;
+        } finally {
+            workerSession.remove();
         }
         TaskStatus status = TaskStatus.terminal(start.cancelFlag().get(), problem);
         String error = problem == null || status == TaskStatus.CANCELLED ? null
@@ -79,7 +96,7 @@ public final class TaskManager {
         var history = conversationOut == null ? null : conversationOut.get();
         var done = new BackgroundTask(start.id(), start.name(), status, start.startTime(), Instant.now(),
             status == TaskStatus.COMPLETED ? result : null, error, start.cancelFlag(),
-            history == null ? start.conversation() : history, start.origin());
+            history == null ? start.conversation() : history, start.origin(), start.sessionId());
         tasks.put(done.id(), done);
         notifyDone(done);
         if (problem instanceof Error fatal) throw fatal;
@@ -96,12 +113,20 @@ public final class TaskManager {
         return launch(continuation, name, conversation, conversationOut, cancelFlag);
     }
 
+    /** Project-level lifecycle operations (e.g. team cleanup) also check member ownership. */
     public BackgroundTask get(String id) {
         return tasks.get(id);
     }
 
+    /** Model-facing tools must only resolve IDs in their caller's session. */
+    public BackgroundTask getInSession(String id) {
+        BackgroundTask task = tasks.get(id);
+        return task != null && sessionId().equals(task.sessionId()) ? task : null;
+    }
+
     public List<BackgroundTask> list() {
-        return new ArrayList<>(tasks.values());
+        String session = sessionId();
+        return tasks.values().stream().filter(t -> session.equals(t.sessionId())).toList();
     }
 
     public void stop(String id) {
@@ -133,7 +158,7 @@ public final class TaskManager {
         if (name == null) {
             return null;
         }
-        Long newest = latestByName.get(name);
+        Long newest = latestByName.get(new TaskName(sessionId(), name));
         BackgroundTask task = newest == null ? null : tasks.get("task-" + newest);
         return task != null && task.status() == TaskStatus.COMPLETED ? task : null;
     }

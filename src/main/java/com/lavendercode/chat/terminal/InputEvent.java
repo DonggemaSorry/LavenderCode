@@ -7,6 +7,8 @@ public sealed interface InputEvent {
 
     record SendMessage(String text) implements InputEvent {}
 
+    record TeamUpdate(String sessionId, String reminder) implements InputEvent {}
+
     record ExecuteCommand(String rawInput, CountDownLatch terminalReleased) implements InputEvent {
         public ExecuteCommand(String rawInput) {
             this(rawInput, null);

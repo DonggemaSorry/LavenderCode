@@ -1,6 +1,7 @@
 package com.lavendercode.chat.terminal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lavendercode.core.provider.StreamEvent;
 import com.lavendercode.core.tool.ToolCall;
 import com.lavendercode.core.tool.ToolContext;
 import com.lavendercode.core.tool.ToolRegistry;
@@ -14,6 +15,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -28,7 +30,8 @@ final class TaskProgress {
 
     record Checkpoint(String request, String directory, boolean finished, int completedBatches,
                       List<String> completed, List<String> pending, List<String> uncertain, List<String> inspected,
-                      TaskEvidence.Snapshot evidence, String changesId, String changesFailure) {}
+                      TaskEvidence.Snapshot evidence, String changesId, String changesFailure,
+                      StreamEvent.OutputStop modelStop) {}
 
     private final Path checkpointFile;
     private final String request;
@@ -36,6 +39,9 @@ final class TaskProgress {
     private final TaskEvidence evidence;
     private final String changesId;
     private final TaskChanges changes;
+    private final IdentityHashMap<ToolCall, ToolObservation.Result> observed = new IdentityHashMap<>();
+    private ToolObservation active;
+    private boolean journaling;
     private final List<String> completed = new ArrayList<>();
     private final Set<String> uncertain = new LinkedHashSet<>();
     private final Set<String> inspected = new LinkedHashSet<>();
@@ -43,6 +49,7 @@ final class TaskProgress {
     private int completedBatches;
     private boolean finished;
     private String changesFailure;
+    private StreamEvent.OutputStop modelStop;
 
     TaskProgress(Path sessionDirectory, String request, Path directory) {
         this.checkpointFile = sessionDirectory == null ? null : sessionDirectory.resolve(CHECKPOINT_FILENAME);
@@ -64,6 +71,7 @@ final class TaskProgress {
         changesId = checkpoint.changesId();
         changes = changes(file.getParent(), directory, changesId);
         changesFailure = checkpoint.changesFailure();
+        modelStop = checkpoint.modelStop();
         finished = checkpoint.finished();
         completedBatches = checkpoint.completedBatches();
         completed.addAll(List.copyOf(checkpoint.completed()));
@@ -87,6 +95,7 @@ final class TaskProgress {
     }
 
     void begin(boolean continuing) {
+        modelStop = null;
         if (continuing) {
             if (!unconfirmedOperations().isEmpty()) {
                 disableChangeTracking("任务恢复前有结果待核查的操作");
@@ -100,6 +109,7 @@ final class TaskProgress {
     }
 
     void beforeBatch(List<ToolCall> calls) {
+        observed.clear();
         pending = calls.stream().filter(TaskProgress::mayChangeState).map(TaskProgress::describe).toList();
         if (!pending.isEmpty()) {
             save();
@@ -107,36 +117,51 @@ final class TaskProgress {
     }
 
     boolean beforeTool(ToolCall call) {
-        if (changes == null || changesFailure != null || !mayChangeState(call)) return false;
+        if (!mayChangeState(call)) return false;
+        Path target = null;
+        journaling = false;
         try {
             if (isDirectFileWrite(call)) {
-                var path = ToolContext.empty().withCwd(directory).resolvePath((String) call.parameters().get("path"));
-                changes.beforeBatch(List.of(path));
-            } else {
-                changes.beforeBatch();
+                target = ToolContext.empty().withCwd(directory).resolvePath((String) call.parameters().get("path"));
             }
-            return true;
+            if (changes != null && changesFailure == null) {
+                if (target == null) changes.beforeBatch();
+                else changes.beforeBatch(List.of(target));
+                journaling = true;
+            }
         } catch (IOException | InvalidPathException e) {
+            if (changes != null) changes.discardSnapshot();
             disableChangeTracking(e.getMessage());
-            return false;
         }
+        active = ToolObservation.start(call, directory, sessionDirectory(), target,
+            journaling ? changes.beforeInputs() : null);
+        return true;
     }
 
     void afterTool(ToolResult result) {
+        var current = active;
+        active = null;
         if (result != null && !result.success() && result.errorCategory() != null
                 && NO_SIDE_EFFECT_FAILURES.contains(result.errorCategory())) {
-            changes.discardSnapshot();
+            if (journaling) changes.discardSnapshot();
             return;
         }
+        TaskInputs after = null;
         try {
-            changes.afterBatch();
+            if (journaling) after = changes.afterBatch();
         } catch (IOException e) {
             disableChangeTracking(e.getMessage());
         }
+        observed.put(current.call(), current.finish(after));
     }
 
-    void afterBatch(List<ToolCall> calls, List<ToolResult> results) {
-        evidence.recordBatch(calls, results);
+    private Path sessionDirectory() {
+        return checkpointFile == null ? null : checkpointFile.getParent();
+    }
+
+    List<ToolResult> afterBatch(List<ToolCall> calls, List<ToolResult> results) {
+        var feedback = evidence.recordBatch(calls, results, observed);
+        observed.clear();
         for (int i = 0; i < calls.size(); i++) {
             ToolCall call = calls.get(i);
             ToolResult result = results.get(i);
@@ -150,7 +175,10 @@ final class TaskProgress {
         pending = List.of();
         completedBatches++;
         save();
+        return feedback;
     }
+
+    boolean editedThisBatch() { return evidence.editedThisBatch(); }
 
     boolean hasUncertainSideEffect(ToolCall call, ToolResult result) {
         if (result.success() || !pending.contains(describe(call))) {
@@ -168,11 +196,32 @@ final class TaskProgress {
         return evidence.acceptance(requiredCommand);
     }
 
-    void complete() {
-        var state = acceptance(null);
-        if (state == TaskEvidence.Acceptance.FAILED || state == TaskEvidence.Acceptance.REQUIRED
-                || !unconfirmedOperations().isEmpty()) return;
+    void recordModelStop(StreamEvent.OutputStop reason) {
+        modelStop = reason;
+        save();
+    }
+
+    void complete() { finishIfVerified(null); }
+
+    TaskEvidence.Acceptance finishIfVerified(String requiredCommand) {
+        var state = acceptance(requiredCommand);
+        if (state == TaskEvidence.Acceptance.FAILED || state == TaskEvidence.Acceptance.REQUIRED) return state;
+        if (modelStop != null || !unconfirmedOperations().isEmpty()) return TaskEvidence.Acceptance.REQUIRED;
+        var observedInputs = evidence.lastInputs();
+        if (observedInputs != null) {
+            try {
+                var now = observedInputs.git() ? changes.currentInputs() : TaskInputs.scan(directory, sessionDirectory(), null);
+                evidence.observeInputs(now);
+            } catch (IOException | SecurityException unavailable) {
+                evidence.inputsUnavailable();
+            }
+            if (acceptance(requiredCommand) == TaskEvidence.Acceptance.REQUIRED) {
+                save();
+                return TaskEvidence.Acceptance.REQUIRED;
+            }
+        }
         closeCheckpoint();
+        return state;
     }
 
     private void closeCheckpoint() {
@@ -236,6 +285,7 @@ final class TaskProgress {
             : "先核查结果待确认的操作，再输入 /continue --checked 继续";
         String report = report();
         return "[有未完成的任务] " + request.lines().findFirst().orElse("")
+            + (modelStop == null ? "" : "\n" + modelStop.message())
             + "\n已记录 " + completedBatches + " 批工具结果。" + next + "。"
             + (report.isEmpty() ? "" : "\n" + report);
     }
@@ -255,7 +305,7 @@ final class TaskProgress {
         return call.parseError() == null && tool != null && !tool.isReadOnly();
     }
 
-    private static boolean isDirectFileWrite(ToolCall call) {
+    static boolean isDirectFileWrite(ToolCall call) {
         return (call.name().equals("edit_file") || call.name().equals("write_file"))
             && call.parameters() != null && call.parameters().get("path") instanceof String path && !path.isBlank();
     }
@@ -279,7 +329,7 @@ final class TaskProgress {
         }
         var checkpoint = new Checkpoint(request, directory.toString(), finished, completedBatches,
             List.copyOf(completed), pending, List.copyOf(uncertain), List.copyOf(inspected), evidence.snapshot(),
-            changesId, changesFailure);
+            changesId, changesFailure, modelStop);
         try {
             Path temp = Files.createTempFile(checkpointFile.getParent(), ".task-progress-", ".tmp");
             try {

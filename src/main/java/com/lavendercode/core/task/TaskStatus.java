@@ -4,6 +4,9 @@ public enum TaskStatus {
     RUNNING,
     COMPLETED,
     FAILED,
+    TRUNCATED,
+    FILTERED,
+    INCOMPLETE,
     LIMIT_REACHED,
     TIMED_OUT,
     CANCELLED;

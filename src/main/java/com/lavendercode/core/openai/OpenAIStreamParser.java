@@ -15,11 +15,12 @@ final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
     private record Call(String id, String name, StringBuilder arguments) {}
     private final Map<Integer, Call> calls = new TreeMap<>();
     private final Set<String> ids = new HashSet<>();
+    private StreamEvent.OutputStop outputStop;
 
     @Override
     public void parse(String data, Consumer<StreamEvent> emit) {
         if ("[DONE]".equals(data.trim())) {
-            if (calls.isEmpty()) emit.accept(new StreamEvent.StreamComplete());
+            if (outputStop == null && calls.isEmpty()) emit.accept(new StreamEvent.StreamComplete());
             else endOfInput(emit);
             return;
         }
@@ -35,17 +36,27 @@ final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
             }
             JsonNode choice = node.path("choices").path(0);
             JsonNode delta = choice.path("delta");
+            // The usage frame can follow finish_reason. Defer the terminal error until [DONE].
+            if (!delta.path("refusal").asText("").isBlank()) outputStop = StreamEvent.OutputStop.FILTERED;
+            if (choice.hasNonNull("finish_reason") && outputStop == null) {
+                outputStop = switch (choice.get("finish_reason").asText()) {
+                    case "stop", "tool_calls" -> null;
+                    case "length" -> StreamEvent.OutputStop.TRUNCATED;
+                    case "content_filter" -> StreamEvent.OutputStop.FILTERED;
+                    default -> StreamEvent.OutputStop.INCOMPLETE;
+                };
+            }
             String text = delta.path("content").asText("");
             if (!text.isEmpty()) emit.accept(new StreamEvent.ContentDelta(text));
-            if (delta.hasNonNull("tool_calls")) {
+            if (outputStop == null && delta.hasNonNull("tool_calls")) {
                 if (!delta.get("tool_calls").isArray()) throw new IllegalArgumentException("Expected tool_calls array");
                 for (JsonNode part : delta.get("tool_calls")) acceptPart(part, emit);
             }
-            if (choice.hasNonNull("finish_reason") && !calls.isEmpty()) {
-                if (!"tool_calls".equals(choice.get("finish_reason").asText())) {
-                    throw new IllegalArgumentException("Incomplete tool calls");
-                }
-                finishCalls(emit);
+            if (outputStop == null && choice.hasNonNull("finish_reason")) {
+                boolean expectsTools = "tool_calls".equals(choice.get("finish_reason").asText());
+                boolean hasTools = !calls.isEmpty();
+                if (expectsTools != hasTools) outputStop = StreamEvent.OutputStop.INCOMPLETE;
+                else if (expectsTools) finishCalls(emit);
             }
             JsonNode usage = node.path("usage");
             if (usage.has("prompt_tokens")) {
@@ -105,6 +116,7 @@ final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
 
     @Override
     public void endOfInput(Consumer<StreamEvent> emit) {
-        if (!calls.isEmpty()) emit.accept(new StreamEvent.StreamError("Incomplete OpenAI tool call stream", 0));
+        if (outputStop != null) emit.accept(outputStop.error());
+        else if (!calls.isEmpty()) emit.accept(new StreamEvent.StreamError("Incomplete OpenAI tool call stream", 0));
     }
 }

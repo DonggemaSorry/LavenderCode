@@ -42,19 +42,19 @@ class InputEventTest {
         InputEvent cancel = new InputEvent.CancelAgent();
         InputEvent scroll = new InputEvent.ScrollEvent("up");
 
-        assertThat(switch (send) {
-            case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
-            case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
-            case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
-            case InputEvent.CancelAgent __ -> "cancel";
-            case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
-            case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("msg:x");
+        assertThat(describe(send)).isEqualTo("msg:x");
+        assertThat(describe(cmd)).isEqualTo("cmd:/exit");
+        assertThat(describe(shutdown)).isEqualTo("shutdown");
+        assertThat(describe(resume)).isEqualTo("resume:sid");
+        assertThat(describe(cancel)).isEqualTo("cancel");
+        assertThat(describe(scroll)).isEqualTo("scroll:up");
+        assertThat(describe(new InputEvent.TeamUpdate("sid", "report"))).isEqualTo("team:sid");
+    }
 
-        assertThat(switch (cmd) {
+    private String describe(InputEvent input) {
+        return switch (input) {
             case InputEvent.SendMessage(var t) -> "msg:" + t;
+            case InputEvent.TeamUpdate update -> "team:" + update.sessionId();
             case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
             case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
             case InputEvent.CyclePermissionMode __ -> "cycle";
@@ -62,50 +62,6 @@ class InputEventTest {
             case InputEvent.CancelAgent __ -> "cancel";
             case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
             case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("cmd:/exit");
-
-        assertThat(switch (shutdown) {
-            case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
-            case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
-            case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
-            case InputEvent.CancelAgent __ -> "cancel";
-            case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
-            case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("shutdown");
-
-        assertThat(switch (resume) {
-            case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
-            case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
-            case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
-            case InputEvent.CancelAgent __ -> "cancel";
-            case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
-            case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("resume:sid");
-
-        assertThat(switch (cancel) {
-            case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
-            case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
-            case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
-            case InputEvent.CancelAgent __ -> "cancel";
-            case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
-            case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("cancel");
-
-        assertThat(switch (scroll) {
-            case InputEvent.SendMessage(var t) -> "msg:" + t;
-            case InputEvent.ExecuteCommand event -> "cmd:" + event.rawInput();
-            case InputEvent.ResumeSession(var sessionId) -> "resume:" + sessionId;
-            case InputEvent.CyclePermissionMode __ -> "cycle";
-            case InputEvent.HitlChoice(var prompt, var choice) -> "hitl:" + choice;
-            case InputEvent.CancelAgent __ -> "cancel";
-            case InputEvent.ScrollEvent(var command) -> "scroll:" + command;
-            case InputEvent.Shutdown() -> "shutdown";
-        }).isEqualTo("scroll:up");
+        };
     }
 }

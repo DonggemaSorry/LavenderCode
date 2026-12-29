@@ -40,11 +40,12 @@ class AnthropicProviderTest {
 
     @Test
     void parsesOverloadErrorInEventStream() {
-        var event = provider.parseSseEvent("""
+        var events = new java.util.ArrayList<StreamEvent>();
+        new AnthropicStreamParser().parse("""
             {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
-            """);
+            """, events::add);
 
-        assertThat(event).isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
+        assertThat(events).singleElement().isInstanceOfSatisfying(StreamEvent.StreamError.class, error -> {
             assertThat(error.message()).isEqualTo("Overloaded");
             assertThat(error.statusCode()).isEqualTo(529);
             assertThat(error.isRetryable()).isTrue();

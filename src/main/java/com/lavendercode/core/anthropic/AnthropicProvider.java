@@ -1,8 +1,6 @@
 package com.lavendercode.core.anthropic;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.config.ProviderConfig;
@@ -15,7 +13,6 @@ import okhttp3.*;
 
 import java.io.IOException;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 public class AnthropicProvider implements LlmProvider {
@@ -103,7 +100,7 @@ public class AnthropicProvider implements LlmProvider {
                 );
             }
             SseEventReader reader = new SseEventReader(body.byteStream());
-            return new SseStreamEventIterator(reader, response, call, this::parseSseEvent);
+            return new SseStreamEventIterator(reader, response, call, new AnthropicStreamParser());
 
         } catch (IOException e) {
             return new SingleEventIterator(
@@ -154,7 +151,7 @@ public class AnthropicProvider implements LlmProvider {
                 );
             }
             SseEventReader reader = new SseEventReader(body.byteStream());
-            return new SseStreamEventIterator(reader, response, call, this::parseSseEvent);
+            return new SseStreamEventIterator(reader, response, call, new AnthropicStreamParser());
 
         } catch (IOException e) {
             return new SingleEventIterator(
@@ -300,115 +297,6 @@ public class AnthropicProvider implements LlmProvider {
             m.put("content", msg.content());
         }
         return m;
-    }
-
-    private final Map<Integer, ToolAccum> toolAccumulators = new ConcurrentHashMap<>();
-    private int pendingInputTokens = 0;
-    private int pendingCacheCreation = 0;
-    private int pendingCacheRead = 0;
-
-    StreamEvent parseSseEvent(String sseData) {
-        try {
-            JsonNode node = mapper.readTree(sseData);
-            String type = node.get("type").asText();
-
-            return switch (type) {
-                case "error" -> {
-                    JsonNode error = node.path("error");
-                    int status = switch (error.path("type").asText()) {
-                        case "overloaded_error" -> 529;
-                        case "rate_limit_error" -> 429;
-                        case "timeout_error" -> 504;
-                        default -> 0;
-                    };
-                    yield new StreamEvent.StreamError(error.path("message").asText("Anthropic stream error"), status);
-                }
-                case "message_start" -> {
-                    JsonNode msg = node.get("message");
-                    if (msg != null) {
-                        JsonNode usage = msg.get("usage");
-                        if (usage != null) {
-                            pendingInputTokens = usage.path("input_tokens").asInt(0);
-                            pendingCacheCreation = usage.path("cache_creation_input_tokens").asInt(0);
-                            pendingCacheRead = usage.path("cache_read_input_tokens").asInt(0);
-                        }
-                    }
-                    yield null;
-                }
-                case "message_delta" -> {
-                    JsonNode usage = node.get("usage");
-                    if (usage != null && usage.has("output_tokens")) {
-                        int outputTokens = usage.get("output_tokens").asInt();
-                        yield new StreamEvent.Usage(pendingInputTokens + pendingCacheCreation + pendingCacheRead, outputTokens,
-                            pendingCacheCreation, pendingCacheRead);
-                    }
-                    yield null;
-                }
-                case "content_block_start" -> {
-                    JsonNode contentBlock = node.get("content_block");
-                    if (contentBlock != null && "tool_use".equals(contentBlock.get("type").asText())) {
-                        String toolId = contentBlock.get("id").asText();
-                        String toolName = contentBlock.get("name").asText();
-                        JsonNode indexNode = node.get("index");
-                        int index = indexNode != null ? indexNode.asInt() : 0;
-                        toolAccumulators.put(index, new ToolAccum(toolId, toolName));
-                        yield new StreamEvent.ToolCallStart(toolId, toolName);
-                    }
-                    yield null;
-                }
-                case "content_block_delta" -> {
-                    JsonNode delta = node.get("delta");
-                    String deltaType = delta.get("type").asText();
-                    if ("text_delta".equals(deltaType)) {
-                        yield new StreamEvent.ContentDelta(delta.get("text").asText());
-                    } else if ("thinking_delta".equals(deltaType)) {
-                        yield new StreamEvent.ThinkingDelta(delta.get("thinking").asText());
-                    } else if ("input_json_delta".equals(deltaType)) {
-                        JsonNode idxNode = node.get("index");
-                        int index = idxNode != null ? idxNode.asInt() : 0;
-                        String partialJson = delta.get("partial_json").asText();
-                        ToolAccum tac = toolAccumulators.get(index);
-                        if (tac != null) {
-                            tac.jsonBuilder.append(partialJson);
-                            yield new StreamEvent.ToolCallDelta(tac.toolId, partialJson);
-                        }
-                        yield null;
-                    }
-                    yield null;
-                }
-                case "content_block_stop" -> {
-                    JsonNode idxNode = node.get("index");
-                    int index = idxNode != null ? idxNode.asInt() : 0;
-                    ToolAccum acc = toolAccumulators.remove(index);
-                    if (acc != null) {
-                        try {
-                            Map<String, Object> params = mapper.readValue(
-                                acc.jsonBuilder.toString(),
-                                new TypeReference<Map<String, Object>>() {}
-                            );
-                            yield new StreamEvent.ToolCallEnd(acc.toolId, acc.toolName, params);
-                        } catch (JsonProcessingException e) {
-                            yield new StreamEvent.ToolCallEnd(acc.toolId, acc.toolName, Map.of());
-                        }
-                    }
-                    yield null;
-                }
-                case "message_stop" -> new StreamEvent.StreamComplete();
-                default -> null;
-            };
-        } catch (JsonProcessingException e) {
-            return new StreamEvent.StreamError("Failed to parse SSE event: " + e.getMessage(), 0);
-        }
-    }
-
-    private static class ToolAccum {
-        final String toolId;
-        final String toolName;
-        final StringBuilder jsonBuilder = new StringBuilder();
-        ToolAccum(String toolId, String toolName) {
-            this.toolId = toolId;
-            this.toolName = toolName;
-        }
     }
 
     private static class SingleEventIterator implements StreamEventIterator {

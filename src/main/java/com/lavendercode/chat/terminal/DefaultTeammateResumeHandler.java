@@ -76,7 +76,7 @@ public final class DefaultTeammateResumeHandler implements TeammateResumeHandler
                 if (!idReady.await(10, TimeUnit.SECONDS) || agentIdRef.get() == null) {
                     throw new IllegalStateException("队员身份恢复未完成");
                 }
-                return TeammateContext.run(team, current.name(), agentIdRef.get(), cancel, agentWork);
+                return TeammateContext.run(team, current.name(), agentIdRef.get(), tm.sessionId(), cancel, agentWork);
             };
             String newId = tm.launch(work, current.name(), hist, out, cancel,
                 new BackgroundTask.Origin(current.agentType(), team.sanitizedName(), def.model()));

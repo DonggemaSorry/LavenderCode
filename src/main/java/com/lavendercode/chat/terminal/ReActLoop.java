@@ -164,7 +164,8 @@ public class ReActLoop {
                 RoundCollector collector = new RoundCollector(sink);
                 result = collector.consume(iter, cancelFlag);
 
-                if (!result.hasError() || result.outputEmitted() || cancelFlag.get()) {
+                if (!result.hasError() || result.outputEmitted() || cancelFlag.get()
+                        || result.failure().outputStop() != null) {
                     break;
                 }
                 if (contextManager.isPromptTooLong(result.error())) {
@@ -198,6 +199,10 @@ public class ReActLoop {
 
             // 3. Stream error
             if (result.hasError()) {
+                if (result.failure().outputStop() != null) {
+                    stopForModelOutput(result, sink);
+                    return;
+                }
                 sink.accept(new AgentEvent.Error(result.error()));
                 return; // AC5
             }
@@ -210,12 +215,11 @@ public class ReActLoop {
             if (result.noTools()) {
                 sessionManager.addAssistantMessage(result.fullText());
                 if (taskProgress != null) {
-                    var verdict = taskProgress.acceptance(expectedCheck);
+                    var verdict = taskProgress.finishIfVerified(expectedCheck);
                     if (verdict == TaskEvidence.Acceptance.REQUIRED || verdict == TaskEvidence.Acceptance.FAILED) {
                         stopForVerification(sink, verdict, expectedCheck, iteration);
                         return;
                     }
-                    taskProgress.complete();
                 }
                 sink.accept(new AgentEvent.Complete());
                 dispatchStopHook(iteration);
@@ -248,9 +252,8 @@ public class ReActLoop {
                 return;
             }
 
-            // Only a fresh, successful edit can trigger an automatic check. Use the
-            // same permission, hook, timeout and checkpoint path as an explicit call.
-            if (autoCheck && needsCheck(result.toolCalls(), toolResults, expectedCheck)) {
+            // Direct and indirect edits use the same permission, hook and timeout path.
+            if (autoCheck && needsCheck(toolResults, expectedCheck)) {
                 if (checksRun >= policy.maxChecks()) {
                     stopForVerification(sink, TaskEvidence.Acceptance.REQUIRED, expectedCheck, iteration);
                     return;
@@ -315,19 +318,33 @@ public class ReActLoop {
                                           java.util.Set<String> allowedTools) {
         if (taskProgress != null) taskProgress.beforeBatch(calls);
         List<ToolResult> results = batchExecutor.execute(calls, sink, cancelFlag, taskProgress, allowedTools);
+        if (taskProgress != null) results = taskProgress.afterBatch(calls, results);
         for (int i = 0; i < calls.size(); i++) {
             sink.accept(new AgentEvent.ToolResultReady(calls.get(i).id(), results.get(i)));
         }
         contextManager.recordFileReads(calls, results);
         sessionManager.addToolMessages(calls, results);
-        if (taskProgress != null) taskProgress.afterBatch(calls, results);
         return results;
     }
 
-    private boolean needsCheck(List<ToolCall> calls, List<ToolResult> results, String command) {
-        if (taskProgress.acceptance(command) != TaskEvidence.Acceptance.REQUIRED
-                || results.stream().anyMatch(r -> !r.success())) return false;
-        return calls.stream().anyMatch(c -> "write_file".equals(c.name()) || "edit_file".equals(c.name()));
+    private void stopForModelOutput(RoundResult result, Consumer<AgentEvent> sink) {
+        var stop = result.failure().outputStop();
+        if (stop == StreamEvent.OutputStop.TRUNCATED && !result.fullText().isBlank()) {
+            sessionManager.addAssistantMessage(result.fullText());
+        }
+        if (taskProgress != null) taskProgress.recordModelStop(stop);
+        var reason = switch (stop) {
+            case TRUNCATED -> AgentEvent.StopReason.MODEL_TRUNCATED;
+            case FILTERED -> AgentEvent.StopReason.MODEL_FILTERED;
+            case INCOMPLETE -> AgentEvent.StopReason.MODEL_INCOMPLETE;
+        };
+        sink.accept(new AgentEvent.Usage(tokenAccumulator.getTotalInput(), tokenAccumulator.getTotalOutput()));
+        sink.accept(new AgentEvent.Stopped(reason, stop.message()));
+    }
+
+    private boolean needsCheck(List<ToolResult> results, String command) {
+        return taskProgress.editedThisBatch() && results.stream().allMatch(ToolResult::success)
+            && taskProgress.acceptance(command) == TaskEvidence.Acceptance.REQUIRED;
     }
 
     private void stopForVerification(Consumer<AgentEvent> sink, TaskEvidence.Acceptance verdict,

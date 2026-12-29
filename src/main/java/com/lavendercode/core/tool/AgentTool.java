@@ -335,7 +335,7 @@ public final class AgentTool implements Tool {
                     throw new IllegalStateException("队员身份注册未完成");
                 }
                 return com.lavendercode.core.team.TeammateContext.run(
-                    team, memberFinal, agentIdRef.get(), cancelFlag, inner);
+                    team, memberFinal, agentIdRef.get(), services.taskManager().sessionId(), cancelFlag, inner);
             };
 
             var backend = new com.lavendercode.core.team.InProcessBackend(services.taskManager());

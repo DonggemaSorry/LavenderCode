@@ -22,8 +22,24 @@ public sealed interface StreamEvent
     record ToolCallDelta(String toolCallId, String jsonFragment) implements StreamEvent {}
     record ToolCallEnd(String toolCallId, String toolName, Map<String, Object> parameters) implements StreamEvent {}
     record StreamComplete() implements StreamEvent {}
+
+    /** A valid transport end can still leave an unusable model response. Never retry it automatically. */
+    enum OutputStop {
+        TRUNCATED("模型输出达到上限，任务未完成"),
+        FILTERED("模型拒绝回答或内容被过滤，任务未完成"),
+        INCOMPLETE("模型输出不完整或结束原因未知，任务未完成");
+
+        private final String message;
+        OutputStop(String message) { this.message = message; }
+        public String message() { return message; }
+        public StreamError error() { return new StreamError(message, 0, false, false, this); }
+    }
+
     record StreamError(String message, int statusCode, boolean transientConnectionFailure,
-                       boolean timedOut) implements StreamEvent {
+                       boolean timedOut, OutputStop outputStop) implements StreamEvent {
+        public StreamError(String message, int statusCode, boolean transientConnectionFailure, boolean timedOut) {
+            this(message, statusCode, transientConnectionFailure, timedOut, null);
+        }
         public StreamError(String message, int statusCode, boolean transientConnectionFailure) {
             this(message, statusCode, transientConnectionFailure, statusCode == 408 || statusCode == 504);
         }
@@ -39,6 +55,7 @@ public sealed interface StreamEvent
         }
 
         public boolean isRetryable() {
+            if (outputStop != null) return false;
             return transientConnectionFailure || switch (statusCode) {
                 case 408, 429, 502, 503, 504, 529 -> true;
                 default -> false;

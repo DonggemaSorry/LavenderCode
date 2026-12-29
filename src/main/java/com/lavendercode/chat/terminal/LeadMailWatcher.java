@@ -16,11 +16,11 @@ import java.util.function.Consumer;
  */
 public final class LeadMailWatcher implements AutoCloseable {
     private final TeamManager teamManager;
-    private final Consumer<String> reminderSink;
+    private final Consumer<InputEvent.TeamUpdate> reminderSink;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean(false);
 
-    public LeadMailWatcher(TeamManager teamManager, Consumer<String> reminderSink) {
+    public LeadMailWatcher(TeamManager teamManager, Consumer<InputEvent.TeamUpdate> reminderSink) {
         this.teamManager = teamManager;
         this.reminderSink = reminderSink;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -39,9 +39,10 @@ public final class LeadMailWatcher implements AutoCloseable {
 
     void pollOnce() {
         try {
+            String session = teamManager.taskManager() == null ? null : teamManager.taskManager().sessionId();
             for (Team team : teamManager.list()) {
                 Mailbox mailbox = new Mailbox(team.configDir());
-                List<MailMessage> unread = mailbox.claimUnread("lead");
+                List<MailMessage> unread = mailbox.claimUnread("lead", session);
                 if (unread.isEmpty()) {
                     continue;
                 }
@@ -57,7 +58,7 @@ public final class LeadMailWatcher implements AutoCloseable {
                 }
                 sb.append("</team-update>");
                 if (reminderSink != null) {
-                    reminderSink.accept(sb.toString());
+                    reminderSink.accept(new InputEvent.TeamUpdate(session, sb.toString()));
                 }
             }
         } catch (Exception e) {

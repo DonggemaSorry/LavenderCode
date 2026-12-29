@@ -2,8 +2,10 @@ package com.lavendercode.chat.terminal;
 
 import com.lavendercode.core.permission.PermissionDecision;
 import com.lavendercode.core.permission.PermissionOutcome;
+import com.lavendercode.core.tool.ExecuteCommandTool;
 import com.lavendercode.core.tool.ToolCall;
 import com.lavendercode.core.tool.ToolRegistry;
+import com.lavendercode.core.tool.ToolResult;
 import com.lavendercode.core.tool.WriteFileTool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -163,6 +165,64 @@ class TaskChangesTest {
             assertEquals("user edited\n", Files.readString(repo.resolve("shared file.txt")));
         } finally {
             if (previous == null) ToolRegistry.unregister(write.name());
+            else ToolRegistry.register(previous);
+        }
+    }
+
+    @Test
+    void directWriteToAnIgnoredFileAlsoRequiresValidation() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve(".gitignore"), "Local.java\n");
+        Files.writeString(repo.resolve("Local.java"), "class Local {}");
+        var write = new WriteFileTool();
+        var previous = ToolRegistry.get(write.name());
+        ToolRegistry.register(write);
+        try {
+            var progress = new TaskProgress(Files.createDirectory(root.resolve("session")), "fix", repo);
+            progress.begin(false);
+            var call = new ToolCall("write", write.name(), Map.of("path", "Local.java"));
+            progress.beforeBatch(List.of(call));
+            assertTrue(progress.beforeTool(call));
+            Files.writeString(repo.resolve("Local.java"), "class Local { int x; }");
+            var result = ToolResult.success("ok", "");
+            progress.afterTool(result);
+            progress.afterBatch(List.of(call), List.of(result));
+            assertEquals(TaskEvidence.Acceptance.REQUIRED, progress.finishIfVerified(null));
+            assertTrue(progress.report().contains("Local.java"));
+            assertEquals(0, progress.changes().patch().length);
+        } finally {
+            if (previous == null) ToolRegistry.unregister(write.name());
+            else ToolRegistry.register(previous);
+        }
+    }
+
+    @Test
+    void verificationReusesGitJournalAndRechecksTheWorkingTreeBeforeClosing() throws Exception {
+        Path repo = repository();
+        Path session = Files.createDirectory(root.resolve("session"));
+        Files.writeString(repo.resolve("pom.xml"), "<project/>");
+        Files.writeString(repo.resolve(".gitignore"), "target/\n");
+        var tool = new ExecuteCommandTool(true, 60, 5000);
+        var previous = ToolRegistry.get(tool.name());
+        ToolRegistry.register(tool);
+        try {
+            var progress = new TaskProgress(session, "fix", repo);
+            progress.begin(false);
+            var call = new ToolCall("verify", tool.name(), Map.of("command", "mvn test"));
+            progress.beforeBatch(List.of(call));
+            assertTrue(progress.beforeTool(call));
+            var reports = Files.createDirectories(repo.resolve("target/surefire-reports"));
+            Files.writeString(reports.resolve("TEST-Example.xml"), "<testsuite tests='1'/>");
+            var result = ToolResult.success("ok", "");
+            progress.afterTool(result);
+            progress.afterBatch(List.of(call), List.of(result));
+            assertEquals(TaskEvidence.Acceptance.VERIFIED, progress.acceptance("mvn test"));
+            Files.writeString(repo.resolve("shared file.txt"), "user changed this");
+            assertEquals(TaskEvidence.Acceptance.REQUIRED, progress.finishIfVerified("mvn test"));
+            assertFalse(TaskProgress.load(session).finished());
+            assertEquals(0, progress.changes().patch().length);
+        } finally {
+            if (previous == null) ToolRegistry.unregister(tool.name());
             else ToolRegistry.register(previous);
         }
     }

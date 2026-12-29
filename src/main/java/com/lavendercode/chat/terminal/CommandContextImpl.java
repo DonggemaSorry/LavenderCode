@@ -68,6 +68,7 @@ final class CommandContextImpl implements CommandContext {
         orch.deltaBuffer.forceFlush();
         orch.resetSessionApprovals();
         orch.resetTaskProgress();
+        String nextSessionId = null;
         if (orch.sessionManager instanceof PersistingSessionManager persisting && orch.projectRoot != null) {
             persisting.suspendPersistence();
             persisting.clear();
@@ -76,12 +77,15 @@ final class CommandContextImpl implements CommandContext {
                 if (orch.handle != null) {
                     orch.handle.rebind(persisting.currentSessionId());
                 }
+                nextSessionId = persisting.currentSessionId();
             }
             catch (IOException e) { orch.safePut(new RenderEvent.AddSystemMessage("[创建新会话存档失败: " + e.getMessage() + "]")); }
             persisting.resumePersistence();
         } else {
             orch.sessionManager.clear();
         }
+        // A failed archive creation still cleared history. Use a fresh local identity in that case.
+        orch.bindTaskSession(nextSessionId);
         orch.tokenAccumulator.reset();
         orch.turnCount = 0;
         orch.safePut(new RenderEvent.ClearChat());

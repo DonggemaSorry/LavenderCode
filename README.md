@@ -19,7 +19,7 @@ LavenderCode 是一款运行在本地终端中的 **AI 编程助手**（Java 21 
 | **MCP** | 接入外部 MCP 工具（stdio / HTTP） |
 | **记忆与指令** | `LAVENDERCODE.md` + 自动笔记 + 会话恢复 |
 | **上下文压缩** | 自动压缩 + `/compact` 手动压缩 |
-| **任务验收** | 修改后跟踪验证结果，失败或未验证时保留进度。可选自动执行测试 |
+| **任务验收** | 对照文件内容和本次测试结果，识别改动后未重测、零测试及全部跳过。可选自动执行测试 |
 | **子 Agent** | 按角色选择模型，区分失败、超时、轮次耗尽和取消，按角色和模型汇总用量 |
 | **Agent Team** | 进程内队员、共享任务、邮箱和 `/team` 管理 |
 | **Worktree** | Git Worktree 隔离写盘；`/worktree` 管理 |
@@ -87,6 +87,8 @@ providers:
 配置多个 Provider 时，启动会交互选择。选中的 Provider 用于主对话及默认继承的子任务。给需要单独路由的 Provider 设置唯一的 `name`，见下文「子 Agent」。
 
 ### Options
+
+只需填写要覆盖的选项。例如仅配置 `options.command_execution_enabled: true` 时，文件超时仍为 30 秒，命令超时仍为 120 秒。表中 6 个数值项省略或为 `null` 时使用各自默认值，显式写成 0 或负数会在加载时报出对应字段。默认关闭 Shell。
 
 | 键 | 默认 | 含义 |
 |----|------|------|
@@ -265,25 +267,34 @@ mcp_servers:
 
 #### 修改后如何判断任务完成
 
-纯问答可以直接结束。主任务用 `write_file` 或 `edit_file` 成功写入后，需要在工作区内运行可识别的测试命令并成功退出。再次写入后，先前通过的验证会过期。即使模型说“已完成”，没有新验证、验证失败或只运行了测试收集命令时，修改仍保留为待处理，可用 `/continue` 继续。单独执行测试失败时也会保留进度。
+纯问答可以直接结束。修改文件后，主任务需要在工作区内通过一次有效测试。比如，测试通过后子 Agent 又改了代码，旧结果就会过期。即使 Maven 显示 `BUILD SUCCESS`，本次运行没有执行测试、全部跳过或只有旧报告时，终端仍显示「待验证」。失败时显示「验证未通过」。用 `/continue` 恢复进度，按提示检查改动、修复并重测。
 
-默认不自动运行命令。信任项目和构建脚本后，可在 `config.yaml` 中合并以下设置，注意保留原有的 `options` 字段。
+| 检查项 | 如何判断 |
+|---|---|
+| 文件变更 | 直接编辑比较目标文件内容。命令、允许写入的 MCP 工具及子 Agent 调用前后比较工作区快照。新增、删除、重命名和内容变化都会使旧验证失效，内容相同的重复写入无需重测。 |
+| 测试结果 | 命令须正常退出，且能确认至少执行了一项未跳过的测试。只收集测试、空跑、报告损坏、测试失败或验证期间文件又发生变化，均不能完成验收。 |
+| 测试范围 | 有项目描述文件时，Maven 和 Gradle 检查本次新增或更新的 XML 报告。改动所属的模块都要有执行记录，单测另一个模块无法验收。 |
+| 最终核对 | 结束前再核对工作区内容，拦截检测到的延迟写入。恢复任务后先前验证过期。任务证据会列出改动路径、命令、目录、判定原因和可确认的执行数量。 |
+
+默认不自动运行命令。信任项目和构建脚本后，可在 `config.yaml` 中合并以下设置。已有 `options` 时把选项写到同一段中。
 
 ```yaml
 options:
-  tool_system_enabled: true
   command_execution_enabled: true
 verification:
   command: "mvn -o test"
   max_checks: 2
 ```
 
-- 配置了 `verification` 后，只认任务根目录下与 `command` 一致的成功记录。每批文件工具写入成功且仍缺少验证时，会尝试补跑一次。失败日志进入对话，模型可以按日志修复再测。每次运行最多自动执行 `max_checks` 次，默认 2 次，范围 1 到 5。`/continue` 开始新的运行。
+- 配置了 `verification` 后，只认任务根目录下与 `command` 一致的有效记录。工具批次成功且检测到需要重测的改动时，尝试补跑一次。失败日志或验收未通过的原因会返回给模型，方便定位后修复再测。每次运行最多自动执行 `max_checks` 次，默认 2 次，范围 1 到 5。`/continue` 开始新的运行。
 - 自动测试走正常的权限、Hooks、超时和检查点流程。计划模式、禁用命令或工具不可用时不自动执行。被拒绝后会暂停。超时或结果不明时先检查实际影响，`/continue --checked` 只确认你已核查操作，仍需通过新的验证。
-- 支持的固定命令包括 `mvn test`、`mvn verify`、`mvn -o test`、`mvn -o verify`、`./mvnw test`、`./mvnw verify`、`mvnw.cmd test`、`mvnw.cmd verify`、`gradle test`、`./gradlew test`、`gradlew.bat test`、`npm test`、`pnpm test`、`yarn test`、`go test ./...`、`cargo test`、`dotnet test`、`pytest`、`python -m pytest`、`python3 -m pytest` 和 `python -m unittest`。不接受拼接命令。
-- 验证依据是工具记录、工作目录和退出码。它无法保证断言充分或确实发现了测试。Shell、MCP、子任务及外部程序产生的文件变更仍需人工检查，尤其要核对测试通过后是否又有改动。
+- [自动验证命令清单](src/main/java/com/lavendercode/core/config/VerificationConfig.java) 限定了 Maven、Gradle、npm、pnpm、Yarn、Go、Cargo、.NET、pytest 和 unittest 的固定命令。不接受拼接命令。Go 推荐使用 `go test -v -count=1 ./...`，仅有 `ok` 或命中缓存无法确认本次执行数量。
+- Maven 默认读取 `target/surefire-reports`，`verify` 也读取 `target/failsafe-reports`。Gradle 读取 `build/test-results/test`。其他运行器使用本次输出中的测试摘要。自定义报告目录、非标准输出或快照超限时，可能需要人工核查。检查只能确认模块内有测试执行，无法保证具体改动被断言覆盖。
+- 快照优先复用 Git 变更记录，非 Git 工作区按内容扫描普通文件。常见构建产物、依赖目录和日志不计入间接改动。工作区外、独立 Worktree、忽略文件及最终核对之后的异步写入仍需单独检查。
 
-持久化会话会在对应目录保存 `task-progress.json`。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。
+如果只改了工作区内的 Markdown 文档，没有设置固定验证命令，也没有运行过测试，可以让助手用 `read_file` 从第一行完整回读每份改动后的文件。截断的读取或回读后再次修改都不算通过。终端会单独标明「文档已完整回读」，这种检查只确认读到当前版本。
+
+持久化会话会在对应目录保存 `task-progress.json`。验证记录包含命令、工作目录、判定结果、执行数量，以及可获取的文件版本标识 `inputId` 和报告标识 `reportId`。标识由文件内容摘要和报告元数据分别计算，只有控制台摘要时使用输出摘要。用 `/resume` 找回中断的任务，再用 `/continue` 从已记录的进度继续。
 
 Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记录的普通文件变更。用 `/export-patch my-task.patch` 导出完整补丁，然后在目标工作树根目录运行 `git apply -p2 my-task.patch`。`/undo` 恢复写入和编辑工具修改的文件，保留任务开始前的文件内容以及 Git 暂存区。相关文件后来又被修改、Git 分支或提交发生变化、或记录不完整时，撤销会被拒绝。
 
@@ -338,11 +349,17 @@ subagent_models:
 
 用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。允许后台执行时，普通前台子 Agent 可按 Esc 转入后台并返回任务 ID。声明 Worktree 隔离的前台任务不自动转交后台。`TaskStop` 发出协作式取消请求，已写入的内容不会自动撤销。
 
-后台状态包括 `RUNNING`、`COMPLETED`、`FAILED`、`TIMED_OUT`、`LIMIT_REACHED` 和 `CANCELLED`。模型报错、断流和轮次耗尽都会明确标出。普通续派只接受同名任务中最近一次已成功结束且保留对话的任务。
+**后台任务按发起会话隔离。** `/clear` 会切换会话，旧任务继续运行。`TaskList`、`TaskGet`、`TaskStop` 和 `SendMessage` 只处理当前会话的任务，同名任务互不影响。已排队和稍后到达的结果都留在原会话。同一进程内用 `/resume` 回到原会话，下一轮对话可取回尚未投递的通知，每条只投递一次。恢复失败时保留原会话。后台线程和内存通知不会随进程重启恢复。
+
+后台状态包括 `RUNNING`、`COMPLETED`、`FAILED`、`TIMED_OUT`、`LIMIT_REACHED`、`CANCELLED`、`TRUNCATED`、`FILTERED` 和 `INCOMPLETE`。普通续派要求同名任务中最近一次已成功结束且保留对话。
+
+主循环和子 Agent 都检查模型的结束原因。OpenAI 兼容接口的 `length`、Anthropic 的 `max_tokens` 等标记输出截断。拒绝、过滤以及无法识别的结束原因也会停止任务。即使随后收到正常的流结束标记，也不会执行这一轮的工具调用、自动重试或标记完成。仍会统计已上报的用量。主任务截断时保留已有回答片段，可用 `/continue` 接着处理。过滤或拒绝时不把回答片段写入历史。
 
 `/status` 按主请求、主请求重试、子 Agent、上下文摘要、记忆更新统计使用量，子 Agent 另按角色和实际模型展示。每次调用取最后一份累计用量，输入已经包含缓存部分。未上报的请求会单独标出，显示的 Token 仅包含已知部分。前台转后台不会重复计数。新任务重置任务计数，`/continue` 沿用原计数，`/clear` 或成功恢复会话后重新累计。统计保存在内存中，不回填历史账单。
 
 ### 7. Agent Team
+
+发给负责人的新汇报带有会话标识，切换会话后不会触发其他会话自动回复。没有归属标识的旧邮件保留在邮箱中。团队定义、共享任务和工作目录仍按项目管理。
 
 主会话可通过 `TeamCreate` 建队，调用带 `teamName` 的 `Agent` 启动队员。派队员需要在 Git 仓库根目录运行并可创建 Worktree。队员名应唯一，`lead` 保留给负责人。
 
@@ -427,6 +444,7 @@ mvn verify
 mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopRunnerTest,ToolFilterTest,OpenAIIntegrationTest,ReadFileToolTest,WriteFileToolTest,BenchmarkTest,SandboxLayerTest,GrepToolTest,WorktreeManagerTest,InputSystemTest,TerminalKeyReaderEofTest" test
 mvn "-Dtest=ToolExecutionSafetyTest,ExecuteCommandToolTest,TaskEvidenceTest,EditFileToolTest,ReActLoopTest,TokenEstimatorTest,RecentTailSelectorTest,CompactionServiceTest,DefaultContextManagerTest,BenchmarkTest" test
 mvn "-Dtest=TeamDeletionSafetyTest,TeamManagerTest,SubAgentOutcomeTest,TaskAcceptanceTest,SubAgentRoutingTest,AgentUsageAccountingTest" test
+mvn "-Dtest=TaskSessionIsolationTest,VerificationEvidenceTest,VerificationSummaryTest,TaskChangesTest,ModelStopTest,OptionDefaultsTest" test
 ```
 
 ### 多 Agent 离线回归
@@ -441,7 +459,7 @@ java -cp "target/probe;$jar" com.lavendercode.chat.terminal.AgentReliabilityProb
 
 Linux 和 macOS 把类路径分隔符 `;` 换为 `:`。默认遇到回归以非零状态退出。对比旧版时，可将同一份探针编译到独立目录，使用旧 JAR 运行并追加 `--observe`，只记录差异。
 
-| 检查项 | `c55a793` | 当前实现 |
+| 检查项 | `c55a793` | `40aaad6` |
 |---|---:|---:|
 | 正常、503、超时、断流、轮次耗尽，状态正确数 | 1/5 | 5/5 |
 | 4 种异常中误报成功的数量 | 4 | 0 |
@@ -451,6 +469,40 @@ Linux 和 macOS 把类路径分隔符 `;` 换为 `:`。默认遇到回归以非�
 | 32 个并发子任务，记录量 / 样本上报量 | 0/480 | 480/480 |
 
 每个版本独立运行 3 次，结果一致。每次请求模拟两条累计用量事件，最后一条上报输入 10、输出 5。这里只验证程序能否正确处理固定输入，无法推断真实任务成功率、节省费用或并发加速比。
+
+### 任务验收离线对照
+
+[TaskVerificationProbe.java](scripts/benchmarks/TaskVerificationProbe.java) 会新建临时 Maven 工程，实际执行文件写入、命令、子 Agent 和 JUnit 测试。模型的操作顺序由脚本固定，运行期间不会访问模型。请先运行一次 `mvn verify` 缓存项目依赖和插件，确保 `java`、`javac` 和 `mvn` 都在 PATH 中。
+
+```powershell
+$jar = "target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar"
+javac --release 21 -proc:none -encoding UTF-8 -cp $jar -d target/verification-probe scripts/benchmarks/TaskVerificationProbe.java
+java -cp "target/verification-probe;$jar" com.lavendercode.chat.terminal.TaskVerificationProbe
+```
+
+用同一份探针对比旧版时，换成旧 JAR 并追加 `--observe`。默认任何一项判定错误都会以非零状态退出。脚本在测试工程中使用 `mvn -o test`，不自动下载缺失的依赖。
+
+| 场景 | `40aaad6` | 修复后实测 |
+|---|---|---|
+| 主任务直接把减法改错 | 自动测 2 次，报告失败 | 自动测 2 次，报告失败 |
+| 命令把减法改错 | 只测 1 次，误报完成 | 自动测 2 次，报告失败 |
+| 子 Agent 把减法改错 | 只测 1 次，误报完成 | 自动测 2 次，报告失败 |
+| 项目中没有测试，构建成功 | 误报完成 | 保留待验证状态 |
+| 第一次测试失败，修正后通过 | 正常完成 | 正常完成 |
+
+前三个场景先验证 `5 - 3 = 2`，再把减号改为加号。每次由独立命令复测最终文件，确认实际值变为 8。最后一个场景反向操作，检查修好后可以正常完成。
+
+**2026-12-29 离线对照**　两个版本各运行 3 轮，5 个场景的验收判断正确数从 **6/15 提升到 15/15**。自动运行测试的次数从 21 增加到 27，多出的 6 次全部用于命令或子 Agent 改动后的复测。外部独立复测未计入自动运行次数。
+
+| 同期固定输入回归，每种组合重复 3 次 | `40aaad6` | 修复后 |
+|---|---:|---:|
+| `/clear`、`/resume` 各覆盖切换前和切换后完成，下一次请求夹带旧会话结果 | 12/12 | 0/12 |
+| 同一会话正常收到结果 | 3/3 | 3/3 |
+| 本地回放 `length`、`content_filter` 和 `max_tokens`，主任务与子任务误报完成 | 18/18 | 0/18 |
+| 本地回放 `stop` 和 `end_turn`，主任务与子任务正常完成 | 12/12 | 12/12 |
+| 只配置 `tool_system_enabled: true` 后实际写入文件成功 | 0/3 | 3/3 |
+
+全部 1,097 项原有测试保留，新增 105 项。`mvn -o verify` 在 Linux 上通过 1,202 项，在 Windows 上通过 1,199 项、跳过 3 项符号链接测试。这些结果用于核对可重复的程序行为，无法推算真实模型的修复通过率。
 
 ## 代码修复评测
 

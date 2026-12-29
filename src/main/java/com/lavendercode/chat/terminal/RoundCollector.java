@@ -61,6 +61,7 @@ public class RoundCollector {
                     }
                     case StreamEvent.StreamError err -> {
                         failure = err;
+                        completedCalls.clear();
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {

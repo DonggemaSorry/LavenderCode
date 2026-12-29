@@ -15,6 +15,7 @@ final class StreamRoundCollector {
     private final List<ToolCall> completedCalls = new ArrayList<>();
     private String error;
     private boolean timedOut;
+    private StreamEvent.OutputStop outputStop;
 
     SubAgentRoundResult consume(StreamEventIterator iter, AtomicBoolean cancelFlag) {
         // finally 兜底关闭：任何退出路径都必须释放 HTTP 连接（close 幂等）
@@ -42,6 +43,8 @@ final class StreamRoundCollector {
                     case StreamEvent.StreamError err -> {
                         error = err.message() == null || err.message().isBlank() ? "模型请求失败" : err.message();
                         timedOut = err.timedOut();
+                        outputStop = err.outputStop();
+                        completedCalls.clear();
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
@@ -61,10 +64,11 @@ final class StreamRoundCollector {
 
     private SubAgentRoundResult finish() {
         return new SubAgentRoundResult(
-            fullText.toString(), List.copyOf(completedCalls), error, timedOut);
+            fullText.toString(), List.copyOf(completedCalls), error, timedOut, outputStop);
     }
 
-    record SubAgentRoundResult(String fullText, List<ToolCall> toolCalls, String error, boolean timedOut) {
+    record SubAgentRoundResult(String fullText, List<ToolCall> toolCalls, String error, boolean timedOut,
+                               StreamEvent.OutputStop outputStop) {
         boolean hasError() { return error != null; }
         boolean noTools() { return toolCalls.isEmpty(); }
     }

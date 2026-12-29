@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
 /** Working-tree changes observed during mutating tool calls in one persisted task. */
 final class TaskChanges {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int SNAPSHOT_LIMIT = 64 * 1024 * 1024;
+    static final int SNAPSHOT_LIMIT = 64 * 1024 * 1024;
     private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
     private static final Version UNSUPPORTED = new Version("", false);
 
@@ -84,8 +84,32 @@ final class TaskChanges {
         before = snapshot(batchRoot, Set.of());
     }
 
-    void afterBatch() throws IOException {
-        if (before == null) return;
+    TaskInputs beforeInputs() {
+        // Git omits ignored files. An explicit tool target still needs a content check.
+        if (scopedPaths != null && before.isEmpty()) return null;
+        return inputs(before);
+    }
+
+    // Reuse the same content digests for verification and undo. Never expose the journal's bytes.
+    private TaskInputs inputs(Map<String, FileState> files) {
+        if (files == null || !batchRoot.equals(directory)) return null;
+        return inputs(files, scopedPaths != null);
+    }
+
+    private static TaskInputs inputs(Map<String, FileState> files, boolean direct) {
+        var versions = new TreeMap<String, Version>();
+        files.forEach((path, state) -> {
+            if (direct || TaskInputs.isInput(Path.of(path))) versions.put(path, state.version());
+        });
+        return new TaskInputs(versions, true);
+    }
+
+    TaskInputs currentInputs() throws IOException {
+        return inputs(snapshot(directory, Set.of()), false);
+    }
+
+    TaskInputs afterBatch() throws IOException {
+        if (before == null) return null;
         try {
             Journal journal = load();
             verifyWorktree(journal, batchRoot, batchHead);
@@ -125,6 +149,7 @@ final class TaskChanges {
             if (!changes.equals(journal.changes()) || !java.util.Objects.equals(problem, journal.problem())) {
                 save(new Journal(batchRoot.toString(), batchHead, changes, problem));
             }
+            return inputs(after);
         } finally {
             discardSnapshot();
         }
@@ -226,6 +251,11 @@ final class TaskChanges {
         return files;
     }
 
+    static Version readVersion(Path root, String path, int limit) throws IOException {
+        FileState state = read(root, path, limit);
+        return state == null ? null : state.version();
+    }
+
     private static FileState read(Path root, String path, int limit) throws IOException {
         Path target = safePath(root, path);
         Path parent = root;
@@ -291,7 +321,7 @@ final class TaskChanges {
         return storage.resolve("files").resolve(version.hash());
     }
 
-    private static String hash(byte[] bytes) {
+    static String hash(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {

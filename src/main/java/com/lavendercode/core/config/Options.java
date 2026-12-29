@@ -1,5 +1,6 @@
 package com.lavendercode.core.config;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 public record Options(
@@ -40,11 +41,43 @@ public record Options(
     Boolean forkTeammate
 ) {
     public Options() {
-        this(4096, "", true, false, 120, 30, 2000, 30000, 200, true, false, false);
+        this(4096, "");
     }
 
     public Options(int maxTokens, String systemPrompt) {
         this(maxTokens, systemPrompt, true, false, 120, 30, 2000, 30000, 200, true, false, false);
+    }
+
+    // Only the YAML/JSON boundary needs to distinguish an omitted number from an explicit 0.
+    @JsonCreator
+    static Options fromConfig(
+            @JsonProperty("max_tokens") Integer maxTokens,
+            @JsonProperty("system_prompt") String systemPrompt,
+            @JsonProperty("tool_system_enabled") Boolean toolSystemEnabled,
+            @JsonProperty("command_execution_enabled") boolean commandExecutionEnabled,
+            @JsonProperty("command_timeout_seconds") Integer commandTimeoutSeconds,
+            @JsonProperty("file_operation_timeout_seconds") Integer fileOperationTimeoutSeconds,
+            @JsonProperty("read_file_max_lines") Integer readFileMaxLines,
+            @JsonProperty("command_output_max_chars") Integer commandOutputMaxChars,
+            @JsonProperty("search_max_results") Integer searchMaxResults,
+            @JsonProperty("enable_sub_agent_background") Boolean enableSubAgentBackground,
+            @JsonProperty("coordinator_mode") Boolean coordinatorMode,
+            @JsonProperty("fork_teammate") Boolean forkTeammate) {
+        var defaults = new Options();
+        return new Options(positive("max_tokens", maxTokens, defaults.maxTokens),
+            systemPrompt, toolSystemEnabled, commandExecutionEnabled,
+            positive("command_timeout_seconds", commandTimeoutSeconds, defaults.commandTimeoutSeconds),
+            positive("file_operation_timeout_seconds", fileOperationTimeoutSeconds, defaults.fileOperationTimeoutSeconds),
+            positive("read_file_max_lines", readFileMaxLines, defaults.readFileMaxLines),
+            positive("command_output_max_chars", commandOutputMaxChars, defaults.commandOutputMaxChars),
+            positive("search_max_results", searchMaxResults, defaults.searchMaxResults),
+            enableSubAgentBackground, coordinatorMode, forkTeammate);
+    }
+
+    private static int positive(String key, Integer value, int fallback) {
+        if (value == null) return fallback;
+        if (value <= 0) throw new IllegalArgumentException("options." + key + " 必须为正整数");
+        return value;
     }
 
     /** 兼容旧 10 参构造。 */

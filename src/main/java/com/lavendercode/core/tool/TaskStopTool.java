@@ -40,7 +40,7 @@ public final class TaskStopTool implements Tool {
         if (taskId == null || taskId.isBlank()) {
             return ToolResult.error("VALIDATION", "task_id 必填", "");
         }
-        if (taskManager.get(taskId) == null) {
+        if (taskManager.getInSession(taskId) == null) {
             return ToolResult.error("NOT_FOUND", "任务不存在: " + taskId, "");
         }
         taskManager.stop(taskId);

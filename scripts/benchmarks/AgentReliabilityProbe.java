@@ -128,7 +128,7 @@ public final class AgentReliabilityProbe {
             if (!check.equals("missing")) {
                 observe(progress, new ToolCall("t", "execute_command", Map.of("command", "mvn test")),
                     check.equals("failed") ? ToolResult.error("COMMAND_FAILED", "test failed", "")
-                        : ToolResult.success("passed", ""));
+                        : ToolResult.success("passed", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0"));
             }
             if (check.equals("stale")) observe(progress, edit, ToolResult.success("edited again", ""));
             var loop = new ReActLoop(new Fixture(), new InMemorySessionManager(), null, new TokenAccumulator(), 3, 2, null);

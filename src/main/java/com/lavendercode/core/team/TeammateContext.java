@@ -20,7 +20,7 @@ public record TeammateContext(String teamName, String memberName, String agentId
     }
 
     /** Initial dispatch and follow-ups share the same cleanup and terminal notification. */
-    public static String run(Team team, String member, String id, AtomicBoolean cancel,
+    public static String run(Team team, String member, String id, String sessionId, AtomicBoolean cancel,
                              Callable<String> work) throws Exception {
         set(new TeammateContext(team.sanitizedName(), member, id, false));
         Throwable failure = null;
@@ -35,7 +35,7 @@ public record TeammateContext(String teamName, String memberName, String agentId
                 team.setMemberActive(member, false);
                 TaskStatus status = TaskStatus.terminal(cancel.get(), failure);
                 new Mailbox(team.configDir()).write("lead", MailMessage.text(member, "lead",
-                    member + " " + status, "Task " + id + " " + status));
+                    member + " " + status, "Task " + id + " " + status).forSession(sessionId));
             } catch (Exception e) {
                 System.getLogger(TeammateContext.class.getName()).log(System.Logger.Level.WARNING,
                     "队员 {0} 的状态通知未能保存，请核查任务 {1}", member, id);

@@ -44,7 +44,7 @@ public final class TaskGetTool implements Tool {
         if (taskId == null || taskId.isBlank()) {
             return ToolResult.error("VALIDATION", "task_id 必填", "");
         }
-        BackgroundTask task = taskManager.get(taskId);
+        BackgroundTask task = taskManager.getInSession(taskId);
         if (task == null) {
             return ToolResult.error("NOT_FOUND", "任务不存在: " + taskId, "");
         }

@@ -150,6 +150,9 @@ public final class TeamSendMessageTool implements Tool {
 
     private String deliver(Team team, Mailbox mailbox, TeammateInfo member, MailMessage message) throws Exception {
         // The resume handler migrates unread mail before the first model round.
+        if ("lead".equals(member.name()) && teamManager.taskManager() != null) {
+            message = message.forSession(teamManager.taskManager().sessionId());
+        }
         mailbox.write(member.agentId(), message);
         return ensureAwake(team, member, message.content()).agentId();
     }

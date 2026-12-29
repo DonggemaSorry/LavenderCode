@@ -9,7 +9,8 @@ public record VerificationConfig(String command, @JsonProperty("max_checks") Int
         "mvn test", "mvn verify", "mvn -o test", "mvn -o verify",
         "./mvnw test", "./mvnw verify", "mvnw.cmd test", "mvnw.cmd verify",
         "gradle test", "./gradlew test", "gradlew.bat test",
-        "npm test", "pnpm test", "yarn test", "go test ./...", "cargo test", "dotnet test",
+        "npm test", "pnpm test", "yarn test", "go test ./...", "go test -v -count=1 ./...",
+        "cargo test", "dotnet test",
         "pytest", "python -m pytest", "python3 -m pytest", "python -m unittest");
 
     public VerificationConfig {

@@ -68,12 +68,17 @@ public final class Mailbox {
      * 原子地取出当前未读并标为已读，避免 read → write → markAll 竞态丢消息。
      */
     public List<MailMessage> claimUnread(String agentId) {
+        return claimUnread(agentId, null);
+    }
+
+    /** Leave another session's lead mail unread, including while switching conversations. */
+    public List<MailMessage> claimUnread(String agentId, String sessionId) {
         return withLock(agentId, () -> {
             MailFile file = readFile(agentId);
             List<MailMessage> claimed = new ArrayList<>();
             for (int i = 0; i < file.messages.size(); i++) {
                 MailMessage m = file.messages.get(i);
-                if (!m.read()) {
+                if (!m.read() && (sessionId == null || sessionId.equals(m.sessionId()))) {
                     claimed.add(m);
                     file.messages.set(i, m.withRead(true));
                 }

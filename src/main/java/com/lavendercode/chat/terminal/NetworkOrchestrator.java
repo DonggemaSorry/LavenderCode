@@ -80,7 +80,7 @@ public class NetworkOrchestrator {
     private final AgentCatalog agentCatalog;
     private final TaskManager taskManager;
     private final TaskNotificationQueue taskNotificationQueue;
-    private final LeadMailQueue leadMailQueue = new LeadMailQueue();
+    private final Map<String, LeadMailQueue> leadMail = new java.util.HashMap<>();
     private LeadMailWatcher leadMailWatcher;
     private final ForegroundSubAgentTracker foregroundTracker;
     private final SubAgentServices subAgentServices;
@@ -208,9 +208,8 @@ public class NetworkOrchestrator {
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
         this.taskManager = new TaskManager(tokenAccumulator.ledger());
-        this.taskNotificationQueue = new TaskNotificationQueue();
+        this.taskNotificationQueue = initTaskNotifications();
         this.foregroundTracker = new ForegroundSubAgentTracker();
-        this.taskManager.subscribeDone(taskNotificationQueue::offer);
         this.worktreeManager = initWorktreeManager(projectRoot);
         this.activeCwd = worktreeManager != null && worktreeManager.currentSession() != null
             ? worktreeManager.currentSession().worktreePath() : null;
@@ -273,9 +272,8 @@ public class NetworkOrchestrator {
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
         this.taskManager = new TaskManager(tokenAccumulator.ledger());
-        this.taskNotificationQueue = new TaskNotificationQueue();
+        this.taskNotificationQueue = initTaskNotifications();
         this.foregroundTracker = new ForegroundSubAgentTracker();
-        this.taskManager.subscribeDone(taskNotificationQueue::offer);
         this.worktreeManager = initWorktreeManager(projectRoot);
         this.activeCwd = worktreeManager != null && worktreeManager.currentSession() != null
             ? worktreeManager.currentSession().worktreePath() : null;
@@ -361,15 +359,30 @@ public class NetworkOrchestrator {
         if (leadMailWatcher != null) {
             return;
         }
-        leadMailWatcher = new LeadMailWatcher(teamManager, reminder -> {
-            leadMailQueue.offer(reminder);
-            // IDLE：入队列后自动续推一轮；忙碌时由 ReminderInjector 下轮注入
-            if (currentLoop == null && !resuming) {
-                inputQueue.offer(new InputEvent.SendMessage(
-                    "[team-update] 有队员汇报，请根据 inbox 继续协调或回复。"));
-            }
-        });
+        leadMailWatcher = new LeadMailWatcher(teamManager, inputQueue::offer);
         leadMailWatcher.start();
+    }
+
+    void handleTeamUpdate(InputEvent.TeamUpdate update) {
+        // This event may already have been queued when the user switched sessions.
+        if (update.sessionId() == null) return;
+        leadMail.computeIfAbsent(update.sessionId(), key -> new LeadMailQueue()).offer(update.reminder());
+        if (update.sessionId().equals(taskManager.sessionId()) && currentLoop == null && !resuming) {
+            startTask("[team-update] 有队员汇报，请根据 inbox 继续协调或回复。", null);
+        }
+    }
+
+    private TaskNotificationQueue initTaskNotifications() {
+        String id = handle != null ? handle.sessionId()
+            : sessionManager instanceof PersistingSessionManager p ? p.currentSessionId() : null;
+        bindTaskSession(id);
+        var queue = new TaskNotificationQueue(taskManager::sessionId);
+        taskManager.subscribeDone(queue::offer);
+        return queue;
+    }
+
+    void bindTaskSession(String id) {
+        taskManager.switchSession(id == null ? java.util.UUID.randomUUID().toString() : id);
     }
 
     private void initHookEngine() {
@@ -443,6 +456,7 @@ public class NetworkOrchestrator {
 
                 switch (event) {
                     case InputEvent.SendMessage msg -> handleSendMessage(msg);
+                    case InputEvent.TeamUpdate update -> handleTeamUpdate(update);
                     case InputEvent.ResumeSession resume -> handleResumeSession(resume.sessionId());
                     case InputEvent.ExecuteCommand cmd -> {
                         try {
@@ -626,7 +640,7 @@ public class NetworkOrchestrator {
         loop.setConfig(config, toolDefs, stablePrompt, envInfo, modeManager);
         if (hookEngine != null) loop.setHookEngine(hookEngine);
         loop.setTaskNotificationQueue(taskNotificationQueue);
-        loop.setLeadMailQueue(leadMailQueue);
+        loop.setLeadMailQueue(leadMail.computeIfAbsent(taskManager.sessionId(), key -> new LeadMailQueue()));
         Path sessionDirectory = handle == null ? null : handle.paths().sessionRoot();
         var progress = previous == null ? new TaskProgress(sessionDirectory, message, directory) : previous;
         taskProgress = progress;
@@ -724,12 +738,16 @@ public class NetworkOrchestrator {
                 String status = switch (s.reason()) {
                     case VERIFICATION_REQUIRED -> "待验证";
                     case VERIFICATION_FAILED -> "验证未通过";
+                    case MODEL_TRUNCATED -> "输出截断";
+                    case MODEL_FILTERED -> "模型拒绝或过滤";
+                    case MODEL_INCOMPLETE -> "输出未完成";
                     default -> "已停止";
                 };
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, status,
                     tokenAccumulator.getTotal()));
                 safePut(new RenderEvent.FinalizeMessage());
-                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + "]"));
+                String hint = s.reason() == AgentEvent.StopReason.MODEL_TRUNCATED ? "。输入 /continue 继续" : "";
+                safePut(new RenderEvent.AddSystemMessage("[" + s.message() + hint + "]"));
             }
             case AgentEvent.Error e -> {
                 deltaBuffer.forceFlush();
@@ -777,6 +795,7 @@ public class NetworkOrchestrator {
                 throw new IOException("无效的会话目录");
             }
             Path jsonl = directory.resolve("conversation.jsonl");
+            if (!Files.isRegularFile(jsonl)) throw new IOException("未找到会话记录");
             // The context manager still points to the old conversation until replaceHistory below.
             RestoreResult result = SessionRestorer.restore(jsonl, null, contextWindow(), null);
 
@@ -810,6 +829,7 @@ public class NetworkOrchestrator {
                 sessionManager.replaceHistory(result.messages());
                 resetSessionApprovals();
             }
+            bindTaskSession(sessionId);
 
             if (hookEngine != null) {
                 dispatchHook(HookEvent.SessionEnd, sessionPayload(HookEvent.SessionEnd));

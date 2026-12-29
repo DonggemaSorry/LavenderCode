@@ -51,7 +51,9 @@ class TaskAcceptanceTest {
     private static StreamEvent test(String cmd) {
         return new StreamEvent.ToolCallEnd(UUID.randomUUID().toString(),"execute_command",Map.of("command",cmd));
     }
-    private static ToolResult pass() { return ToolResult.success("ok","passed"); }
+    private static ToolResult pass() {
+        return ToolResult.success("ok", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0");
+    }
     private static ToolResult fail() { return ToolResult.error("COMMAND_FAILED","failed","expected 2, got 1"); }
     private static LlmConfig automatic(int max, boolean enabled) throws Exception {
         return new ObjectMapper().readValue("""
@@ -203,8 +205,52 @@ class TaskAcceptanceTest {
     }
 
     @Test void pytestFailFastStillRunsTests() {
-        checks.add(pass());
+        checks.add(ToolResult.success("ok", "1 passed in 0.06s"));
         run(null, write("edit"), test("pytest -x"));
+        assertThat(progress.finished()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Agent", "execute_command", "mcp__workspace__formatter"})
+    void successfulIndirectMutationTriggersASecondCheckAndRejectsTheBadEdit(String name) throws Exception {
+        var commandTool = ToolRegistry.get("execute_command");
+        ToolRegistry.register(new Tool() {
+            public String name() { return name; }
+            public String description() { return "Edit through another tool"; }
+            public ToolParameterSchema parameters() { return commandTool.parameters(); }
+            public ToolResult execute(Map<String, Object> p) {
+                if ("mvn test".equals(p.get("command"))) return commandTool.execute(p);
+                try {
+                    Files.writeString(root.resolve("Fix.java"), "bad");
+                    return ToolResult.success("ok", "changed");
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        });
+        checks.add(pass());
+        checks.add(fail());
+        run(automatic(2, true), write("good"),
+            new StreamEvent.ToolCallEnd("change", name, Map.of("command", "format")));
+        assertThat(root.resolve("Fix.java")).hasContent("bad");
+        assertThat(executions.get()).isEqualTo(2);
+        pending("VERIFICATION_FAILED");
+        assertThat(progress.report()).contains("Fix.java", "早于后续修改");
+    }
+
+    @Test void noTestsIsNotSuccessAndTheModelReceivesTheReason() throws Exception {
+        checks.add(ToolResult.success("ok", "BUILD SUCCESS"));
+        run(automatic(2,true), write("new"));
+        pending("VERIFICATION_REQUIRED");
+        assertThat(executions.get()).isOne();
+        assertThat(requests.get(1)).anyMatch(m -> m.toolResults() != null
+            && m.toolResults().stream().anyMatch(t -> t.content().contains("未确认测试")));
+    }
+
+    @Test void unchangedFileDoesNotSpendTheVerificationBudgetTwice() throws Exception {
+        checks.add(pass());
+        run(automatic(2, true), write("same"), write("same"));
+        assertThat(executions.get()).isOne();
         assertThat(progress.finished()).isTrue();
     }
 
