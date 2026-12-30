@@ -50,6 +50,18 @@ class ToolRegistryTest {
     }
 
     @Test
+    void stableToolOrderDoesNotDependOnRegistrationOrHashCollisions() {
+        ToolRegistry.register(dummy("BB"));
+        ToolRegistry.register(dummy("Aa"));
+        var first = ToolRegistry.export();
+        ToolRegistry.clear();
+        ToolRegistry.register(dummy("Aa"));
+        ToolRegistry.register(dummy("BB"));
+        assertThat(ToolRegistry.export()).isEqualTo(first);
+        assertThat(first).extracting(ToolDefinition::name).containsExactly("Aa", "BB");
+    }
+
+    @Test
     void clear() {
         ToolRegistry.register(dummy("x"));
         ToolRegistry.clear();

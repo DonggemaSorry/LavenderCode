@@ -96,6 +96,7 @@ class TaskAcceptanceTest {
         run(null);
         assertThat(progress.finished()).isTrue();
         assertThat(executions.get()).isZero();
+        assertThat(events.getLast()).isEqualTo(new AgentEvent.Complete(false));
     }
     @Test void unverifiedEditRemainsResumableAcrossReloadAndCanThenPass() throws Exception {
         Path state = Files.createDirectory(root.resolve("session"));
@@ -141,7 +142,7 @@ class TaskAcceptanceTest {
         run(automatic(2,true),write("bug"),write("fix"));
         assertThat(executions.get()).isEqualTo(2);
         assertThat(requests.get(1)).anyMatch(m -> m.toolResults()!=null && m.toolResults().contains(fail()));
-        assertThat(events.getLast()).isInstanceOf(AgentEvent.Complete.class);
+        assertThat(events.getLast()).isEqualTo(new AgentEvent.Complete(true));
         assertThat(progress.finished()).isTrue();
         assertThat(root.resolve("Fix.java")).hasContent("fix");
         assertThat(progress.report()).contains("退出失败","早于后续修改","退出成功");

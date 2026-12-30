@@ -64,9 +64,19 @@ public sealed interface StreamEvent
     }
     /** inputTokens is the full input, including both cache counters. */
     record Usage(int inputTokens, int outputTokens,
-                 int cacheCreationTokens, int cacheReadTokens) implements StreamEvent {
+                 int cacheCreationTokens, int cacheReadTokens, boolean cacheReported) implements StreamEvent {
+        public Usage {
+            // Preserve the original counters for diagnostics, but never turn invalid data into a hit rate.
+            cacheReported = cacheReported && cacheCreationTokens >= 0 && cacheReadTokens >= 0
+                && (long) cacheCreationTokens + cacheReadTokens <= inputTokens;
+        }
+
+        public Usage(int inputTokens, int outputTokens, int cacheCreationTokens, int cacheReadTokens) {
+            this(inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, true);
+        }
+
         public Usage(int inputTokens, int outputTokens) {
-            this(inputTokens, outputTokens, 0, 0);
+            this(inputTokens, outputTokens, 0, 0, false);
         }
     }
 }

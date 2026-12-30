@@ -17,11 +17,19 @@ public record ToolResult(boolean success, String summary, String content, String
         return new ToolResult(false, "已取消·" + toolName, null, "CANCELLED", "用户中断", null);
     }
 
+    public boolean isVerificationFailure(ToolCall call) {
+        return !success && "COMMAND_FAILED".equals(errorCategory) && "execute_command".equals(call.name())
+                && call.parameters() != null && call.parameters().get("command") instanceof String command
+                && VerificationCommand.isVerification(command);
+    }
+
     public boolean requiresReview(ToolCall call) {
         if (success || errorCategory == null) return false;
+        if (isVerificationFailure(call)) return false;
         return switch (errorCategory) {
             case "TIMEOUT", "CANCELLED_UNCERTAIN", "TOOL_ERROR", "SUBAGENT_ERROR", "SUBAGENT_LIMIT",
-                 "SUBAGENT_TRUNCATED", "SUBAGENT_FILTERED", "SUBAGENT_INCOMPLETE", "MCP_ERROR" -> {
+                 "SUBAGENT_TRUNCATED", "SUBAGENT_FILTERED", "SUBAGENT_INCOMPLETE", "MCP_ERROR",
+                 "MCP_TOOL_ERROR", "COMMAND_FAILED" -> {
                 var tool = ToolRegistry.get(call.name());
                 yield tool == null || !tool.isReadOnly();
             }

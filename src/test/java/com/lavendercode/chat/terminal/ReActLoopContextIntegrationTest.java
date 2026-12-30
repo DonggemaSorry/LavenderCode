@@ -48,6 +48,21 @@ class ReActLoopContextIntegrationTest {
     }
 
     @Test
+    void failedEmergencyCompressionDoesNotResendTheSameOversizedRequest() {
+        var ctx = mock(ContextManager.class);
+        when(ctx.isPromptTooLong(anyString())).thenReturn(true);
+        when(ctx.runCompaction(eq(CompactTrigger.EMERGENCY), anyList()))
+                .thenReturn(CompactResult.fail(80_000, "summary failed"));
+        when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(i ->
+                mockIter(new StreamEvent.StreamError("prompt too long", 400)));
+        var events = new ArrayList<AgentEvent>();
+        new ReActLoop(provider, session, batchExec, tokens, 10, 3, ctx).run("inspect", events::add);
+        verify(provider, times(1)).streamChat(anyList(), any(), anyList());
+        verify(ctx, never()).resetAnchor();
+        assertThat(events.getLast()).isInstanceOf(AgentEvent.Error.class);
+    }
+
+    @Test
     void emergencyCompactRetriesStreamOnceOnPromptTooLong() {
         ContextManager ctx = mock(ContextManager.class);
         when(ctx.isPromptTooLong(anyString())).thenReturn(true);

@@ -12,6 +12,55 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class DefaultContextManagerTest {
+    @Test void fixedPromptThatCannotFitDoesNotTriggerFutileSummaries() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("inspect");
+        var service = mock(CompactionService.class);
+        var manager = buildManager(sm, mock(Layer1Offloader.class), service, new TokenEstimator(), 8192);
+        manager.prepareRequest(new com.lavendercode.core.prompt.PromptContext("x".repeat(16_384), "", List.of()), 4096);
+        assertThat(manager.manageContext(CompactTrigger.AUTO, List.of())).isEqualTo(ManageOutcome.OVERFLOW);
+        verifyNoInteractions(service);
+    }
+
+    @Test void alreadyAccountedSchemaIsNotAddedTwiceAndANewReminderCounts() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("hello");
+        var service = mock(CompactionService.class);
+        var manager = buildManager(sm, mock(Layer1Offloader.class), service, new TokenEstimator(), 100_000);
+        var tools = List.of(new com.lavendercode.core.tool.ToolDefinition("test", "x".repeat(42_000), java.util.Map.of()));
+        var prompt = new com.lavendercode.core.prompt.PromptContext("stable", "env", List.of());
+        manager.prepareRequest(prompt, 4096);
+        manager.manageContext(CompactTrigger.AUTO, tools);
+        manager.onUsage(new com.lavendercode.chat.terminal.RoundResult("end", List.of(), 60_000, 50, 0, 0, null));
+        sm.addAssistantMessage("end");
+        assertThat(manager.manageContext(CompactTrigger.AUTO, tools)).isEqualTo(ManageOutcome.LAYER1_ONLY);
+        verifyNoInteractions(service);
+        manager.prepareRequest(new com.lavendercode.core.prompt.PromptContext("stable", "env",
+                List.of("任务".repeat(8_000))), 4096);
+        when(service.compact(eq(CompactTrigger.AUTO), anyList())).thenReturn(CompactResult.ok(80_000, 900));
+        assertThat(manager.manageContext(CompactTrigger.AUTO, tools)).isEqualTo(ManageOutcome.COMPACTED);
+    }
+
+    @Test void largeToolSchemasCountAgainstBudgetEvenWithShortHistory() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("short");
+        var service = mock(CompactionService.class);
+        when(service.compact(eq(CompactTrigger.AUTO), anyList())).thenReturn(CompactResult.ok(12_000, 400));
+        var manager = buildManager(sm, mock(Layer1Offloader.class), service, new TokenEstimator(), 40_000);
+        var tools = List.of(new com.lavendercode.core.tool.ToolDefinition("fixture", "x".repeat(130_000), java.util.Map.of()));
+        assertThat(manager.manageContext(CompactTrigger.AUTO, tools)).isEqualTo(ManageOutcome.COMPACTED);
+    }
+
+    @Test void smallWindowDoesNotRequestASummaryForEveryShortMessage() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("short");
+        var service = mock(CompactionService.class);
+        when(service.compact(eq(CompactTrigger.AUTO), anyList())).thenReturn(CompactResult.ok(100, 50));
+        var manager = buildManager(sm, mock(Layer1Offloader.class), service, new TokenEstimator(), 8192);
+        assertThat(manager.manageContext(CompactTrigger.AUTO, List.of())).isEqualTo(ManageOutcome.LAYER1_ONLY);
+        verifyNoInteractions(service);
+    }
+
     @Test void repeatedThresholdChecksDoNotDiscardNewMessagesOrDoubleCountCachedInput() {
         var sm = new InMemorySessionManager();
         sm.addUserMessage("start");

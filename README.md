@@ -13,6 +13,7 @@ LavenderCode 是一款运行在本地终端中的 **AI 编程助手**（Java 21 
 | **流式对话 TUI** | JLine 终端界面，Markdown 渲染，状态栏显示模型/模式 |
 | **工具调用** | 读写和编辑文件、Glob、Grep、可选 Shell |
 | **Agent Loop** | 多轮调用工具并回传结果。连续只读调用可并发，写操作保持顺序 |
+| **请求观测** | `/status` 分开显示首段正文、首个工具事件的 P50/P95，以及服务商上报的缓存读写量 |
 | **计划模式** | `/plan` 只读规划，`/do` 切回执行 |
 | **权限系统** | 五层闸门 + HITL；Shift+Tab 切换模式 |
 | **Skills** | 从用户和项目目录加载本地技能，注册为 `/技能名` |
@@ -63,6 +64,16 @@ java -jar target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar --config /p
 java -Dlavendercode.skipSplash=true -jar target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar
 ```
 
+### 首次在一个项目中启动
+
+程序先检查项目目录中的默认 `config.yaml`、项目指令、权限、Hooks、MCP、角色、Skills 和记忆等入口，只列出文件名。审阅来源、命令、服务地址和使用的凭据后，在终端输入 `trust`。信任只持续本次启动。非交互环境无法确认时会以状态码 2 退出。自动化脚本可对已核查的工作区显式加 `--trust-project`。
+
+```bash
+java -jar target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar --config /path/to/config.yaml --trust-project
+```
+
+`--config` 只指定并信任这份模型配置。工作区有其他上述入口时仍需确认。使用者自己的全局配置仍按原路径加载。启动确认不能替代操作系统隔离或工具执行审批。
+
 ---
 
 ## 配置说明
@@ -102,6 +113,8 @@ providers:
 | `command_output_max_chars` | `30000` | 标准输出和错误输出各自保留的字符数，另加截断标记 |
 | `search_max_results` | `200` | Glob/Grep 结果上限 |
 | `enable_sub_agent_background` | `true` | 子 Agent 后台能力 |
+| `max_concurrent_subagent_requests` | `4` | 同一协调器下子 Agent 同时打开的模型流上限 |
+| `task_history_limit` | `128` | 跨本地会话保留的最近终态任务数，也用于任务通知窗口 |
 | `coordinator_mode` | `false` | Coordinator 模式（需环境变量双锁） |
 | `fork_teammate` | `false` | Fork 派生队友相关 |
 
@@ -159,7 +172,7 @@ Skills 会额外注册为 `/<skill-name>`（帮助里带 `[skill]` 标记）。
 
 | 工具名 | 作用 |
 |--------|------|
-| `read_file` | 读取文件（带行号） |
+| `read_file` | 按行号读取。`offset` 从 1 开始，显式 `limit` 也不能突破配置上限 |
 | `write_file` | 写入 / 创建文件 |
 | `edit_file` | 唯一匹配原文替换 |
 | `search_file` | Glob 按路径模式搜文件 |
@@ -175,6 +188,10 @@ MCP 工具命名：`mcp__<server>__<tool>`。
 权限规则使用本地工具的友好名 `Bash`、`Read`、`Write`、`Edit`、`Glob`、`Grep`。Agent 和团队工具使用上表的原名。
 
 OpenAI 兼容流为每个请求单独维护工具调用状态。同一帧可以同时携带文本、多个工具片段和用量信息。收到 `finish_reason: "tool_calls"` 后，解析器按 `index` 顺序交付完整调用。缺少结束标记、调用身份冲突或参数 JSON 无效会使这批工具调用失败。
+
+- 读取普通文件时按 8,192 个字符分块解码，按行输出，每次预览最多 262,144 个 Java 字符单元。超出时保留完整行和分页信息。首行单独放不下时返回 `LINE_TOO_LONG`，可缩小检索范围或跳到下一行。为保留总行数，正常分页仍会扫描到文件末尾。
+- 同一批连续只读请求最多同时执行 8 个，按原顺序回填。遇到写入或未开放的工具，先等待前面的读取结束。主循环和子 Agent 在正常结束前还会检查空白输出、重复调用 ID、参数冲突、重复 JSON 键及未闭合的调用。无效批次不会交给工具执行。
+- 仅由 `read_file`、`search_file`、`search_content` 组成的批次，按顺序比较工具名、参数和结果，忽略变化的调用 ID。连续 4 次相同，或长度为 2、3 的序列重复 3 遍，主循环以 `NO_PROGRESS` 暂停，子任务以 `LIMIT_REACHED` 停止。同批连续失败 3 次另行处理。命令、写入、外部轮询不计为重复读取。主循环仍以 120 轮兜底。
 
 ---
 
@@ -242,6 +259,7 @@ mcp_servers:
     type: stdio
     command: npx
     args: ["-y", "@modelcontextprotocol/server-github"]
+    trusted_read_only_tools: [get_issue]  # 示例，填入已审阅的远端原名，默认为空
     env:
       GITHUB_TOKEN: ${GITHUB_TOKEN}
   remote:
@@ -251,7 +269,11 @@ mcp_servers:
       Authorization: Bearer ${TOKEN}
 ```
 
-启动时自动连接；失败仅告警，不阻断主程序。
+`tool_system_enabled` 开启时才发现服务。所有服务共用 30 秒启动预算，最多 8 个并发连接。每个服务最多读 64 页、1,024 个工具。重复游标或无效批次不会留下半套注册结果。名称冲突时保留原工具，关闭时只移除本次注册的对象。
+
+- 服务端的 `readOnlyHint` 只是提示。远端工具原名还需在本地 `trusted_read_only_tools` 中精确列出，才按只读处理。其余按有副作用的命令走权限流程，是否需要人工确认由权限模式和规则决定。
+- SDK 支持的嵌套输入约束会随工具定义传给模型，调用前用同一份 JSON Schema 校验。无效输入返回 `INVALID_PARAMETER`，不会发送。仅允许本地片段引用，含外部引用或不支持的嵌套标识的服务可能无法注册。
+- stdio 进程只继承必要的系统环境和显式配置的 `env`。需要单独提供业务凭据。SDK 异常不直接回显原始消息，远端主动返回的文本仍可能进入模型上下文。只接入可信服务，并使用最小权限凭据。
 
 ### 4. 记忆与项目指令
 
@@ -263,9 +285,11 @@ mcp_servers:
 | `.lavendercode/memory/`、`~/.lavendercode/memory/` | 长期记忆（`MEMORY.md` 索引 + 笔记） |
 | `.lavendercode/sessions/` | 会话 JSONL 存档 |
 
-约每 5 轮或用户说「记住」等会触发记忆更新。用 `/memory` 查看，`/resume` 恢复历史会话（约 30 天清理）。
+约每 5 轮或用户说「记住」等会触发记忆更新。用 `/memory` 查看，`/resume` 恢复历史会话。启动时清理超过 30 天的会话，保留未完成、有待核查操作、检查点不完整或无法安全读取的记录。无检查点的旧存档仍按原规则过期。
 
 #### 修改后如何判断任务完成
+
+普通文本回答在界面显示“回答结束”。有任务证据并满足验收规则时才显示“验收通过”。模型说“已修复”不会改变判定。识别测试日志时，明确的构建失败、冲突的通过与失败摘要以及无法确认实际执行的结果都无法单独证明通过。
 
 纯问答可以直接结束。修改文件后，主任务需要在工作区内通过一次有效测试。比如，测试通过后子 Agent 又改了代码，旧结果就会过期。即使 Maven 显示 `BUILD SUCCESS`，本次运行没有执行测试、全部跳过或只有旧报告时，终端仍显示「待验证」。失败时显示「验证未通过」。用 `/continue` 恢复进度，按提示检查改动、修复并重测。
 
@@ -310,8 +334,9 @@ Git 工作树内的持久化任务可以用 `/diff` 查看最近一轮任务记�
 | `CANCELLED_UNCERTAIN` | 已启动的有副作用操作被取消，需确认实际影响 |
 | `TIMEOUT` | 达到时限或工具明确报告超时。写操作超时会暂停当前任务 |
 | `INVALID_PARAMETER` / `PERMISSION_DENIED` | 修正参数或遵守授权范围 |
-| `COMMAND_FAILED` | 命令明确返回非零退出码。可根据直接验证命令的输出继续修复 |
+| `COMMAND_FAILED` | 直接测试命令明确失败时，可依照诊断继续修复。其他有副作用命令失败时先暂停核查 |
 | `TOOL_ERROR` | 工具发生其他执行错误，保留异常原因。有副作用时先核查 |
+| `MCP_ERROR` / `MCP_TOOL_ERROR` | 远程调用异常或服务端返回错误。有副作用的调用暂停并跳过同批后续操作 |
 | `SKIPPED_AFTER_UNCERTAIN` | 前一操作结果待核查，本批剩余调用未执行 |
 
 `execute_command` 运行非交互命令，关闭标准输入，并发读取正常输出和错误输出。超出上限后保留开头和结尾，持续读取到流结束。超时或取消时尝试终止可见的子进程和 Shell，已脱离进程树的程序可能仍在运行。**命令日志可能进入模型上下文，请避免输出密钥和其他敏感数据。**
@@ -349,13 +374,24 @@ subagent_models:
 
 用 `TaskList` 和 `TaskGet` 查询任务，用 `SendMessage` 给已完成的后台任务续派消息。允许后台执行时，普通前台子 Agent 可按 Esc 转入后台并返回任务 ID。声明 Worktree 隔离的前台任务不自动转交后台。`TaskStop` 发出协作式取消请求，已写入的内容不会自动撤销。
 
-**后台任务按发起会话隔离。** `/clear` 会切换会话，旧任务继续运行。`TaskList`、`TaskGet`、`TaskStop` 和 `SendMessage` 只处理当前会话的任务，同名任务互不影响。已排队和稍后到达的结果都留在原会话。同一进程内用 `/resume` 回到原会话，下一轮对话可取回尚未投递的通知，每条只投递一次。恢复失败时保留原会话。后台线程和内存通知不会随进程重启恢复。
+**后台任务按发起会话隔离。** `/clear` 会切换会话，旧任务继续运行。`TaskList`、`TaskGet`、`TaskStop` 和 `SendMessage` 只处理当前会话的任务，同名任务互不影响。保留窗口内已排队和稍后到达的结果都留在原会话。同一进程内用 `/resume` 回到原会话，下一轮对话可取回尚未投递的通知，每条只投递一次。恢复失败时保留原会话。后台线程和内存通知不会随进程重启恢复。
 
 后台状态包括 `RUNNING`、`COMPLETED`、`FAILED`、`TIMED_OUT`、`LIMIT_REACHED`、`CANCELLED`、`TRUNCATED`、`FILTERED` 和 `INCOMPLETE`。普通续派要求同名任务中最近一次已成功结束且保留对话。
+
+前台、后台和队员共用子 Agent 请求配额。按轮获取名额，流关闭后先释放，再执行工具，避免父任务等子任务时占住模型名额。排队取消不会计为模型请求。子任务超出目标模型的估算上下文时会提示拆分。`/status` 可见进行中、峰值和近似排队数。这个上限只管在途子请求，任务总数、主 Agent、摘要及每分钟 Token 另算。
+
+运行中的任务保留取消标识。已结束任务按完成次序淘汰，过期后无法续派。任务通知保留文本预览和去重 ID，窗口内按发起会话投递，单轮最多 16,384 个字符单元，超出后延到下一轮。`/status` 显示未投递就过期的数量。消息中的标签会转义，模型仍需把外部输出当成数据，应用仍会独立检查工具权限。
 
 主循环和子 Agent 都检查模型的结束原因。OpenAI 兼容接口的 `length`、Anthropic 的 `max_tokens` 等标记输出截断。拒绝、过滤以及无法识别的结束原因也会停止任务。即使随后收到正常的流结束标记，也不会执行这一轮的工具调用、自动重试或标记完成。仍会统计已上报的用量。主任务截断时保留已有回答片段，可用 `/continue` 接着处理。过滤或拒绝时不把回答片段写入历史。
 
 `/status` 按主请求、主请求重试、子 Agent、上下文摘要、记忆更新统计使用量，子 Agent 另按角色和实际模型展示。每次调用取最后一份累计用量，输入已经包含缓存部分。未上报的请求会单独标出，显示的 Token 仅包含已知部分。前台转后台不会重复计数。新任务重置任务计数，`/continue` 沿用原计数，`/clear` 或成功恢复会话后重新累计。统计保存在内存中，不回填历史账单。
+
+#### 首段文字与提示缓存
+
+- `/status` 按当前任务和本次会话分别保留最近 256 次结束的计时请求。从调用 Provider 前开始，用单调时钟测到首个非空白正文事件（TTFT）和首个工具事件。思考片段不算正文，只有工具的请求不记为 0 毫秒。P50/P95 按各自有效样本的最近秩计算。分母含开启失败的尝试，摘要单独汇总用量，不进入这个延迟窗口。排队、用户输入、终端绘制不在计时内。
+- 每轮第一段可见正文立即送往渲染队列，之后按 50 ms 合并。收到工具事件或结束信号前按序刷新。在途批次交付完成后才显示结束。
+- 固定提示放在前面，同一组工具按名称、属性和必填字段稳定排序。OpenAI 兼容接口优先读 `prompt_tokens_details.cached_tokens`，缺失时读取 DeepSeek 的 `prompt_cache_hit_tokens`。Anthropic 的普通输入、缓存写入和读取先归一化为完整输入。整个客户端只观察服务商返回的统计，不管理 GPU 上的 KV 张量。
+- 例子中 3 个请求的输入分别为 100、100、300，只有第一个和第二个返回缓存明细，读取为 70、0。此时显示 `缓存读取 70/200 (35.0%)`、`缓存明细 2/3`。未上报和零命中分别统计。命中比例不能直接换算为费用或端到端延迟改善。
 
 ### 7. Agent Team
 
@@ -401,12 +437,12 @@ subagent_models:
 - 大工具结果落盘预览
 - 逼近上下文窗口时自动九段摘要
 - `/compact` 手动压缩
-- `prompt_too_long` 时紧急压缩重试
+- `prompt_too_long` 时仅在紧急压缩成功后重试一次
 - 由 `context_window` 驱动触发频率
 
-上下文大小以模型上次上报的用量为基准，输入包含缓存部分，只计算一次。没有可用基准时按每 3.5 个字符约 1 Token 估算，计入摘要、恢复信息、工具参数和工具结果。压缩完成后按保留内容重新估算。界面单独显示摘要请求上报的输入和输出 Token（含重试），缺失用量会标出。压缩前后估算值的差不能直接当作节省的费用。
+自动压缩预算包括历史、系统提示、环境、提醒、工具定义和输出预留。默认 128,000 窗口、4,096 输出时，触发线为 95,000。小窗口按比例预留，输出上限较大时优先为真实上限留空间。上次用量已含提示与缓存，新增内容按 UTF-8 字节权重近似估算，避免中文按纯 ASCII 字符数折算。压缩后重建基准。估算值与实际分词有误差。
 
-近期历史保留完整的工具调用与结果，当前用户请求被挤出尾部时会单独保留。摘要为空、标签截断或流提前结束时，不用该摘要替换历史。
+摘要请求和恢复内容都按预算筛选。优先保留当前用户要求和完整的工具调用及结果。摘要为空、截断、传输失败或最新要求单独就超出预算时，保留原历史。固定提示、工具及输出预留已经占满窗口时会提示调整配置。界面单列摘要请求含重试的已知用量。
 
 ---
 
@@ -445,7 +481,51 @@ mvn "-Dtest=AgentPermissionIntegrationTest,ReActLoopPermissionTest,SubAgentLoopR
 mvn "-Dtest=ToolExecutionSafetyTest,ExecuteCommandToolTest,TaskEvidenceTest,EditFileToolTest,ReActLoopTest,TokenEstimatorTest,RecentTailSelectorTest,CompactionServiceTest,DefaultContextManagerTest,BenchmarkTest" test
 mvn "-Dtest=TeamDeletionSafetyTest,TeamManagerTest,SubAgentOutcomeTest,TaskAcceptanceTest,SubAgentRoutingTest,AgentUsageAccountingTest" test
 mvn "-Dtest=TaskSessionIsolationTest,VerificationEvidenceTest,VerificationSummaryTest,TaskChangesTest,ModelStopTest,OptionDefaultsTest" test
+mvn "-Dtest=StartupTrustTest,McpContractTest,McpBoundaryTest,LoopIntegrityTest,ProviderTimingTest,UsageLedgerTimingTest,ReminderBoundaryTest,SubAgentConcurrencyTest" test
 ```
+
+### 运行保护与首段文字的离线对照
+
+以下是 2026-12-30 用同一组回放程序对比 `10aa1e9` 和本轮实现的结果。两个版本各跑 3 次，表中的行为计数为每次的结果，三次一致。模型事件、读写和子请求使用固定脚本，执行的是实际循环、调度器、状态统计与日志解析器。全程无需模型密钥。
+
+| 检查项 | `10aa1e9` | 本轮 | 核对方法 |
+|---|---:|---:|---|
+| 同一读取 A 无变化 | 120 轮 | 4 轮 | 每轮更换调用 ID，仍能识别重复 |
+| 交替读取 AB / 循环读取 ABC | 120 / 120 轮 | 6 / 9 轮 | 每轮改文件路径且不重复的对照均运行 120 轮 |
+| 两种畸形参数触发模拟写入 | 2 次 | 0 次 | 重复键、尾随第二个 JSON 值，合法对照两版均写入 1 次 |
+| 可修改状态的远端工具报错后，继续执行同批写入 | 1 次 | 0 次 | 后续动作应暂停，先核对前一个操作 |
+| 空白回答误判正常结束 | 3/3 | 0/3 | 空串、空格、换行 |
+| 冲突日志误判通过 | 5/5 | 0/5 | Go、Python unittest、.NET、CTest、Maven 各 1 条 |
+| 连续读取 / 子任务模型请求的在途峰值 | 32 / 32 | 8 / 4 | 每组发起 32 个，均完成 32 个。两个峰值属于不同调度范围 |
+| 160 个已结束任务的保留条数 | 160 | 128 | 运行中的任务不按此上限淘汰 |
+| 8,192 窗口的单参数压缩阈值 | −24,808 | 4,779 | 传入最大输出 4,096 后，本轮实际阈值为 2,731 |
+
+[RuntimeGuardProbe.java](scripts/benchmarks/RuntimeGuardProbe.java) 还会验证 `/status`。三条模拟请求中仅一条有正文、一条有工具事件、一条只有思考，两个延迟指标各有 1/3 的有效样本。总用量为 500 输入加 5 输出，缓存读取为 70/200，明细覆盖 2/3 次。这个样例只验证统计口径。
+
+[FirstTextProbe.java](scripts/benchmarks/FirstTextProbe.java) 计量**模拟流交出首段正文至开始向渲染队列提交文本事件**的耗时。首段直接刷新，后续仍合并。Windows 11、JDK 23.0.2，按旧新、新旧、旧新交替启动独立 JVM，每次预热 5 轮再计 20 轮，每版共 60 个样本。合并各版原始纳秒值后分别排序，取第 30、57 个值。
+
+| 计时范围 | `10aa1e9` | 本轮 |
+|---|---:|---:|
+| 本地首段文字入队 P50 | 54.4639 ms | 0.1264 ms |
+| 本地首段文字入队 P95 | 63.8776 ms | 0.2447 ms |
+
+计时程序在临时目录运行。若出现 `not a git repository` 的 Worktree 提示，表示该目录未启用工作树功能，核对进程退出码与输出的 `samples` 即可。该计时从首段正文出现后开始。`/status` 的 TTFT 从发起模型流请求前开始。两者都不包含最终屏幕绘制。绝对耗时随系统调度变化，未用作回归通过条件。上述离线结果无法推算模型修复率、线上提速或真实节费比例。
+
+先执行 `mvn verify`，再从仓库根目录运行以下 PowerShell 命令。旧版本只需换用另一个目录构建的含依赖 JAR，并在第一个 `java` 命令末尾追加 `--observe`，同样重新编译这两个回放程序。默认模式会校验预期行为，不满足时返回非零退出码。
+
+```powershell
+$jar = 'target/lavendercode-1.0-SNAPSHOT-jar-with-dependencies.jar'
+$classes = 'target/guard-probe'
+javac --release 21 -proc:none -encoding UTF-8 -cp $jar -d $classes scripts/benchmarks/RuntimeGuardProbe.java scripts/benchmarks/FirstTextProbe.java
+if ($LASTEXITCODE) { throw '回放程序编译失败' }
+$cp = $classes + [IO.Path]::PathSeparator + $jar
+java -cp $cp com.lavendercode.chat.terminal.RuntimeGuardProbe
+if ($LASTEXITCODE) { throw '运行保护回归失败' }
+java -cp $cp com.lavendercode.chat.terminal.FirstTextProbe
+if ($LASTEXITCODE) { throw '首段文字采样失败' }
+```
+
+本轮 `mvn -o -B -ntp verify` 共执行 225 个测试套件、发现 1,270 项测试，相对 `10aa1e9` 净增 68 项。WSL2 Linux / JDK 21 全部通过。Windows / JDK 23 通过 1,267 项，跳过 3 项符号链接用例，涉及断链写入、搜索遇到链接和 Worktree 链接 `node_modules`。两套构建都无失败或错误。
 
 ### 多 Agent 离线回归
 
@@ -502,7 +582,7 @@ java -cp "target/verification-probe;$jar" com.lavendercode.chat.terminal.TaskVer
 | 本地回放 `stop` 和 `end_turn`，主任务与子任务正常完成 | 12/12 | 12/12 |
 | 只配置 `tool_system_enabled: true` 后实际写入文件成功 | 0/3 | 3/3 |
 
-全部 1,097 项原有测试保留，新增 105 项。`mvn -o verify` 在 Linux 上通过 1,202 项，在 Windows 上通过 1,199 项、跳过 3 项符号链接测试。这些结果用于核对可重复的程序行为，无法推算真实模型的修复通过率。
+以下数字对应提交 `10aa1e9`。`mvn -o verify` 在 Linux 上通过 1,202 项，在 Windows 上通过 1,199 项、跳过 3 项符号链接测试。这些结果用于核对可重复的程序行为，无法推算真实模型的修复通过率。
 
 ## 代码修复评测
 

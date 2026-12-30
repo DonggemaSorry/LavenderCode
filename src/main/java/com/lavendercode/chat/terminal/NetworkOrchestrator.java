@@ -103,6 +103,7 @@ public class NetworkOrchestrator {
     private volatile Thread loopThread;
     private volatile ScheduledFuture<?> timerTask;
     private volatile ResponseTimer currentTimer;
+    private boolean awaitingFirstText;
     private volatile boolean resuming;
     volatile int turnCount;
     private volatile String lastUserMessage = "";
@@ -207,7 +208,7 @@ public class NetworkOrchestrator {
         this.memoryService = null;
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
-        this.taskManager = new TaskManager(tokenAccumulator.ledger());
+        this.taskManager = new TaskManager(tokenAccumulator.ledger(), options);
         this.taskNotificationQueue = initTaskNotifications();
         this.foregroundTracker = new ForegroundSubAgentTracker();
         this.worktreeManager = initWorktreeManager(projectRoot);
@@ -271,7 +272,7 @@ public class NetworkOrchestrator {
         this.memoryIndexSupplier = this.memoryService::currentIndex;
         initHookEngine();
         this.agentCatalog = initAgentCatalog();
-        this.taskManager = new TaskManager(tokenAccumulator.ledger());
+        this.taskManager = new TaskManager(tokenAccumulator.ledger(), options);
         this.taskNotificationQueue = initTaskNotifications();
         this.foregroundTracker = new ForegroundSubAgentTracker();
         this.worktreeManager = initWorktreeManager(projectRoot);
@@ -376,9 +377,13 @@ public class NetworkOrchestrator {
         String id = handle != null ? handle.sessionId()
             : sessionManager instanceof PersistingSessionManager p ? p.currentSessionId() : null;
         bindTaskSession(id);
-        var queue = new TaskNotificationQueue(taskManager::sessionId);
+        var queue = new TaskNotificationQueue(taskManager::sessionId, options.taskHistoryLimit());
         taskManager.subscribeDone(queue::offer);
         return queue;
+    }
+
+    String requestStatus() {
+        return taskManager.requests().report() + " · 未投递已过期 " + taskNotificationQueue.expiredCount();
     }
 
     void bindTaskSession(String id) {
@@ -694,20 +699,29 @@ public class NetworkOrchestrator {
 
     private void onAgentEvent(AgentEvent event) {
         switch (event) {
-            case AgentEvent.RoundStart rs ->
+            case AgentEvent.RoundStart rs -> {
+                awaitingFirstText = true;
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName,
-                    "第 " + rs.round() + " 轮 · 等待模型",
-                    tokenAccumulator.getTotal()));
-            case AgentEvent.Content c ->
+                    "第 " + rs.round() + " 轮 · 等待模型", tokenAccumulator.getTotal()));
+            }
+            case AgentEvent.Content c -> {
                 deltaBuffer.append(new DeltaBuffer.BufferedEvent(
                     DeltaBuffer.BufferedEvent.Type.CONTENT_DELTA, c.text(), 0));
-            case AgentEvent.ToolCallStart tcs ->
+                if (awaitingFirstText && !c.text().isBlank()) {
+                    awaitingFirstText = false;
+                    deltaBuffer.forceFlush();
+                }
+            }
+            case AgentEvent.ToolCallStart tcs -> {
+                deltaBuffer.forceFlush();
                 safePut(new RenderEvent.ToolCallRender(
                     tcs.toolCallId(), tcs.toolName(), Map.of(), "准备中…"));
+            }
             case AgentEvent.ToolCallEnd tce -> {
+                deltaBuffer.forceFlush();
                 var tc = tce.toolCall();
                 safePut(new RenderEvent.ToolCallRender(
-                    tc.id(), tc.name(), tc.parameters(), "执行中…"));
+                    tc.id(), tc.name(), tc.parameters(), "待校验…"));
             }
             case AgentEvent.ToolResultReady trr ->
                 safePut(new RenderEvent.ToolResultRender(
@@ -725,7 +739,7 @@ public class NetworkOrchestrator {
                 turnCount++;
                 int finalTokens = tokenAccumulator.getTotal();
                 safePut(new RenderEvent.StatusUpdate(
-                    modeManager.displayLabel(), modelName, "已完成 (" + seconds + "s)", finalTokens));
+                    modeManager.displayLabel(), modelName, (c.verified() ? "验收通过" : "回答结束") + " (" + seconds + "s)", finalTokens));
                 safePut(new RenderEvent.FinalizeMessage());
                 if (memoryService != null) {
                     memoryService.maybeUpdateAsync(provider, config, sessionManager.getHistory(), turnCount,
@@ -741,6 +755,7 @@ public class NetworkOrchestrator {
                     case MODEL_TRUNCATED -> "输出截断";
                     case MODEL_FILTERED -> "模型拒绝或过滤";
                     case MODEL_INCOMPLETE -> "输出未完成";
+                    case NO_PROGRESS -> "查询无进展";
                     default -> "已停止";
                 };
                 safePut(new RenderEvent.StatusUpdate(modeManager.displayLabel(), modelName, status,
@@ -962,9 +977,10 @@ public class NetworkOrchestrator {
         if (currentLoop != null) {
             currentLoop.cancel();
         }
-        if (loopThread != null) {
+        var worker = loopThread;
+        if (worker != null) {
             try {
-                loopThread.join(1000);
+                worker.join(1000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

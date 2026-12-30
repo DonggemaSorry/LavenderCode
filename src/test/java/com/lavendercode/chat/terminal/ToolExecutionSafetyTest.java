@@ -49,6 +49,42 @@ class ToolExecutionSafetyTest {
         assertThat(failWith(new ToolTimeoutException("read_file", 2)).errorCategory()).isEqualTo("TIMEOUT");
     }
 
+    @Test void unconfirmedMcpFailureStopsLaterMutationEvenInAChildWithoutProgress() {
+        ToolRegistry.register(new WriteFileTool() {
+            public String name() { return "mcp__test__store"; }
+            public ToolResult execute(ToolContext ctx, Map<String, Object> params) {
+                return ToolResult.error("MCP_TOOL_ERROR", "remote returned error after accepting", "check status");
+            }
+        });
+        ToolRegistry.register(new WriteFileTool());
+        var first = new ToolCall("1", "mcp__test__store", Map.of());
+        var results = executor(5).execute(List.of(first, write), e -> {}, new AtomicBoolean());
+        assertThat(results.getFirst().errorCategory()).isEqualTo("MCP_TOOL_ERROR");
+        assertThat(results.getLast().errorCategory()).isEqualTo("SKIPPED_AFTER_UNCERTAIN");
+        assertThat(root.resolve("dir/a")).doesNotExist();
+    }
+
+    @Test void failedScriptCanHaveEffectsButAnExplicitTestFailureStillProvidesFeedback() {
+        ToolRegistry.register(new ExecuteCommandTool(true, 30, 500));
+        var error = ToolResult.error("COMMAND_FAILED", "exit 1", "");
+        assertThat(error.requiresReview(new ToolCall("c", "execute_command", Map.of("command", "mvn -o test")))).isFalse();
+        assertThat(error.requiresReview(new ToolCall("c", "execute_command", Map.of("command", "update-project")))).isTrue();
+    }
+
+    @Test void exceptionAfterMutationIsNotAParameterRejection() throws Exception {
+        ToolRegistry.register(new WriteFileTool() {
+            @Override public ToolResult execute(ToolContext ctx, Map<String, Object> args) {
+                super.execute(ctx, args);
+                throw new IllegalArgumentException("unexpected provider response after write");
+            }
+        });
+        var second = new ToolCall("second", "write_file", Map.of("path", "other", "content", "never"));
+        var results = executor(5).execute(List.of(write, second), e -> {}, new AtomicBoolean());
+        assertThat(root.resolve("dir/a")).hasContent("late");
+        assertThat(results.getFirst().requiresReview(write)).isTrue();
+        assertThat(root.resolve("other")).doesNotExist();
+    }
+
     @Test void timeoutInterruptsWorkerRevokesWritesAndStopsBatchWithoutCheckpoint() throws Exception {
         Files.writeString(root.resolve("a"), "before");
         var interrupted = new CountDownLatch(1);

@@ -1,5 +1,7 @@
 package com.lavendercode.core.task;
 
+import com.lavendercode.core.prompt.ReminderText;
+
 public final class TaskNotificationFormatter {
 
     private TaskNotificationFormatter() {}
@@ -18,13 +20,13 @@ public final class TaskNotificationFormatter {
         };
         StringBuilder sb = new StringBuilder();
         sb.append("<task-notification>\n");
-        sb.append("Task ").append(task.id())
-            .append(" (name=\"").append(task.name()).append("\"): ")
+        sb.append("Task ").append(ReminderText.field(task.id(), 80))
+            .append(" (name=\"").append(ReminderText.field(task.name(), 120)).append("\"): ")
             .append(statusWord).append('\n');
-        if (task.result() != null && !task.result().isBlank()) {
-            sb.append("Result: ").append(task.result()).append('\n');
-        } else if (task.error() != null && !task.error().isBlank()) {
-            sb.append("Result: ").append(task.error()).append('\n');
+        String detail = task.result() != null && !task.result().isBlank() ? task.result() : task.error();
+        if (detail != null && !detail.isBlank()) {
+            sb.append("Result: ").append(ReminderText.field(detail, 2048)).append('\n');
+            if (detail.length() > 2048) sb.append("Use TaskGet for the full result if still available.\n");
         }
         sb.append("</task-notification>");
         return sb.toString();

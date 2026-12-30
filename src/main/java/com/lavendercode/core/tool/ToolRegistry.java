@@ -1,7 +1,7 @@
 package com.lavendercode.core.tool;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,6 +13,14 @@ public class ToolRegistry {
 
     public static void register(Tool tool) {
         tools.put(tool.name(), tool);
+    }
+
+    public static boolean registerIfAbsent(Tool tool) {
+        return tools.putIfAbsent(tool.name(), tool) == null;
+    }
+
+    public static void unregister(Tool owner) {
+        tools.remove(owner.name(), owner);
     }
 
     public static void unregister(String name) {
@@ -44,45 +52,22 @@ public class ToolRegistry {
     }
 
     public static List<ToolDefinition> export() {
-        List<ToolDefinition> defs = new ArrayList<>();
-        for (Tool tool : tools.values()) {
-            if (filter != null && !filter.test(tool.name())) continue;
-            defs.add(toDefinition(tool));
-        }
-        return defs;
+        return export(false);
     }
 
     public static List<ToolDefinition> exportReadOnly() {
-        List<ToolDefinition> defs = new ArrayList<>();
-        for (Tool tool : tools.values()) {
-            if (filter != null && !filter.test(tool.name())) continue;
-            if (tool.isReadOnly()) defs.add(toDefinition(tool));
-        }
-        return defs;
+        return export(true);
     }
 
-    private static ToolDefinition toDefinition(Tool tool) {
-        ToolParameterSchema schema = tool.parameters();
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("type", schema.type());
-
-        Map<String, Object> props = new LinkedHashMap<>();
-        for (var entry : schema.properties().entrySet()) {
-            Map<String, Object> propDef = new LinkedHashMap<>();
-            propDef.put("type", entry.getValue().type());
-            propDef.put("description", entry.getValue().description());
-            if (entry.getValue().items() != null) {
-                propDef.put("items", Map.of("type", entry.getValue().items().type()));
-            }
-            if (entry.getValue().enumValues() != null && !entry.getValue().enumValues().isEmpty()) {
-                propDef.put("enum", entry.getValue().enumValues());
-            }
-            props.put(entry.getKey(), propDef);
+    private static List<ToolDefinition> export(boolean readOnly) {
+        Predicate<String> current = filter;
+        List<ToolDefinition> defs = new ArrayList<>();
+        for (Tool tool : tools.values()) {
+            if (current != null && !current.test(tool.name())) continue;
+            if (!readOnly || tool.isReadOnly()) defs.add(new ToolDefinition(tool.name(), tool.description(), tool.inputSchema()));
         }
-        params.put("properties", props);
-        if (schema.required() != null && !schema.required().isEmpty()) {
-            params.put("required", schema.required());
-        }
-        return new ToolDefinition(tool.name(), tool.description(), params);
+        // Keep the prompt prefix stable even if MCP servers finish connecting in different orders.
+        defs.sort(Comparator.comparing(ToolDefinition::name));
+        return defs;
     }
 }

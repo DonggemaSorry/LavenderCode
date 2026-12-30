@@ -1,5 +1,6 @@
 package com.lavendercode.chat.terminal;
 
+import com.lavendercode.core.prompt.ReminderText;
 import com.lavendercode.core.team.MailMessage;
 import com.lavendercode.core.team.Mailbox;
 import com.lavendercode.core.team.Team;
@@ -48,12 +49,9 @@ public final class LeadMailWatcher implements AutoCloseable {
                 }
                 StringBuilder sb = new StringBuilder("<team-update>\n");
                 for (MailMessage m : unread) {
-                    String content = m.content() == null ? "" : m.content();
-                    if (content.length() > 8000) {
-                        content = content.substring(0, 8000);
-                    }
-                    sb.append("from=").append(m.from())
-                        .append(" summary=").append(m.summary())
+                    String content = ReminderText.field(m.content(), 8000);
+                    sb.append("from=").append(ReminderText.field(m.from(), 120))
+                        .append(" summary=").append(ReminderText.field(m.summary(), 256))
                         .append('\n').append(content).append("\n---\n");
                 }
                 sb.append("</team-update>");

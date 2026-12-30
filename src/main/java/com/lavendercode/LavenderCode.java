@@ -32,11 +32,27 @@ public class LavenderCode {
 
     public static void main(String[] args) throws Exception {
         Path configPath = Path.of("config.yaml");
+        boolean explicitConfig = false;
+        boolean trustProject = false;
 
         for (int i = 0; i < args.length; i++) {
-            if ("--config".equals(args[i]) && i + 1 < args.length) {
+            if ("--config".equals(args[i])) {
+                if (i + 1 == args.length || args[i + 1].isBlank() || args[i + 1].startsWith("--")) {
+                    System.err.println("--config 需要指定配置文件路径");
+                    System.exit(2);
+                    return;
+                }
                 configPath = Path.of(args[++i]);
+                explicitConfig = true;
+            } else if ("--trust-project".equals(args[i])) {
+                trustProject = true;
             }
+        }
+
+        Path projectRoot = Path.of("").toAbsolutePath().normalize();
+        if (!trustProject && !StartupTrust.confirm(projectRoot, explicitConfig)) {
+            System.exit(2);
+            return;
         }
 
         LlmConfig config;
@@ -81,7 +97,6 @@ public class LavenderCode {
             ToolRegistry.register(new GrepTool(opts.searchMaxResults()));
         }
 
-        Path projectRoot = Path.of("").toAbsolutePath().normalize();
         SessionCleanup.startBackground(projectRoot.resolve(".lavendercode/sessions"));
         String instructions = InstructionLoader.load(projectRoot);
         MemoryService memoryService = new MemoryService(projectRoot, Path.of(System.getProperty("user.home")));
@@ -89,7 +104,7 @@ public class LavenderCode {
         McpSessionManager mcpSessions = new McpSessionManager();
         McpShutdownHook.register(mcpSessions);
         try {
-            McpBootstrap.discoverAndRegister(projectRoot, mcpSessions);
+            if (opts.toolSystemEnabled()) McpBootstrap.discoverAndRegister(projectRoot, mcpSessions);
 
             LlmProvider provider = ProviderRegistry.get(selectedProvider.protocol());
             SessionManager inner = new InMemorySessionManager();

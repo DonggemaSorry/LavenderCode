@@ -6,6 +6,10 @@ public interface Tool {
     String name();
     String description();
     ToolParameterSchema parameters();
+
+    /** External providers can supply a richer JSON Schema than the built-in property model. */
+    default Map<String, Object> inputSchema() { return parameters().asMap(); }
+
     ToolResult execute(Map<String, Object> params);
 
     default ToolResult execute(ToolContext ctx, Map<String, Object> params) {

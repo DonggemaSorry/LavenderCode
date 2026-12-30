@@ -4,6 +4,7 @@ import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.context.CompactTrigger;
 import com.lavendercode.core.context.ContextManager;
+import com.lavendercode.core.context.ManageOutcome;
 import com.lavendercode.core.prompt.PromptContext;
 import com.lavendercode.core.hook.HookEngine;
 import com.lavendercode.core.hook.HookEvent;
@@ -13,7 +14,6 @@ import com.lavendercode.core.prompt.ReminderInjector;
 import com.lavendercode.core.provider.*;
 import com.lavendercode.core.tool.*;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,7 +23,6 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 public class ReActLoop {
-    private static final int MAX_IDENTICAL_FAILED_ROUNDS = 3;
     private static final int MAX_STREAM_RETRIES = 2;
     private static final long STREAM_RETRY_DELAY_MS = 500;
 
@@ -111,8 +110,7 @@ public class ReActLoop {
         int checksRun = 0;
         var guidance = allowedTools.contains("edit_file") || allowedTools.contains("write_file")
             ? new RepairGuidance() : null;
-        int failedRoundStreak = 0;
-        List<FailedToolCall> previousFailures = List.of();
+        var guard = new ToolProgressGuard();
 
         while (true) {
             iteration++;
@@ -129,7 +127,15 @@ public class ReActLoop {
                     reminder.map(List::of).orElse(List.of()));
             }
 
-            contextManager.manageContext(CompactTrigger.AUTO, toolDefs);
+            PromptContext budgetPrompt = promptCtx;
+            if (budgetPrompt == null && config != null) {
+                budgetPrompt = new PromptContext(config.options().systemPrompt(), "", List.of());
+            }
+            contextManager.prepareRequest(budgetPrompt, config == null ? 0 : config.options().maxTokens());
+            if (contextManager.manageContext(CompactTrigger.AUTO, toolDefs) == ManageOutcome.OVERFLOW) {
+                sink.accept(new AgentEvent.Error("系统提示、工具定义和输出预算已占满上下文，请减少工具或调低 max_tokens"));
+                return;
+            }
 
             // PreUserMessage hook
             if (hookEngine != null) {
@@ -172,7 +178,8 @@ public class ReActLoop {
                     if (emergencyRetried) {
                         break;
                     }
-                    contextManager.runCompaction(CompactTrigger.EMERGENCY, toolDefs);
+                    var compacted = contextManager.runCompaction(CompactTrigger.EMERGENCY, toolDefs);
+                    if (compacted == null || !compacted.success()) break;
                     contextManager.resetAnchor();
                     emergencyRetried = true;
                     continue;
@@ -185,7 +192,7 @@ public class ReActLoop {
                 }
             }
 
-            // ch05: cache hit info to debug log only
+            // Per-round diagnostics supplement the aggregate /status counters.
             if (result.cacheReadTokens() > 0 || result.cacheCreationTokens() > 0) {
                 logger.fine("Round " + iteration + " cache: creation="
                     + result.cacheCreationTokens() + " read=" + result.cacheReadTokens());
@@ -214,14 +221,15 @@ public class ReActLoop {
             // 5. Natural completion
             if (result.noTools()) {
                 sessionManager.addAssistantMessage(result.fullText());
+                var verdict = TaskEvidence.Acceptance.NOT_REQUIRED;
                 if (taskProgress != null) {
-                    var verdict = taskProgress.finishIfVerified(expectedCheck);
+                    verdict = taskProgress.finishIfVerified(expectedCheck);
                     if (verdict == TaskEvidence.Acceptance.REQUIRED || verdict == TaskEvidence.Acceptance.FAILED) {
                         stopForVerification(sink, verdict, expectedCheck, iteration);
                         return;
                     }
                 }
-                sink.accept(new AgentEvent.Complete());
+                sink.accept(new AgentEvent.Complete(verdict == TaskEvidence.Acceptance.VERIFIED));
                 dispatchStopHook(iteration);
                 return; // AC2
             }
@@ -293,19 +301,17 @@ public class ReActLoop {
                 return; // AC4
             }
 
-            List<FailedToolCall> failures = unknownStreak == 0
-                ? failedBatch(result.toolCalls(), toolResults) : List.of();
-            if (failures.isEmpty()) {
-                failedRoundStreak = 0;
-            } else {
-                failedRoundStreak = failures.equals(previousFailures) ? failedRoundStreak + 1 : 1;
+            var stop = guard.observe(result.toolCalls(), toolResults);
+            if (stop == ToolProgressGuard.Stop.NO_PROGRESS) {
+                sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.NO_PROGRESS,
+                    "文件查询和结果反复相同，已暂停。请调整查询、范围或任务目标"));
+                dispatchStopHook(iteration);
+                return;
             }
-            previousFailures = failures;
-            if (failedRoundStreak >= MAX_IDENTICAL_FAILED_ROUNDS) {
-                var lastFailure = failures.getLast();
+            if (unknownStreak == 0 && stop == ToolProgressGuard.Stop.REPEATED_FAILURE) {
                 sink.accept(new AgentEvent.Stopped(AgentEvent.StopReason.REPEATED_TOOL_FAILURE,
-                    "同一批工具连续失败 " + failedRoundStreak + " 轮，最后一次："
-                        + lastFailure.name() + "「" + lastFailure.summary() + "」"));
+                    "同一批工具连续失败 3 轮，最后一次 " + result.toolCalls().getLast().name()
+                        + "「" + toolResults.getLast().summary() + "」"));
                 dispatchStopHook(iteration);
                 return;
             }
@@ -339,7 +345,7 @@ public class ReActLoop {
             case INCOMPLETE -> AgentEvent.StopReason.MODEL_INCOMPLETE;
         };
         sink.accept(new AgentEvent.Usage(tokenAccumulator.getTotalInput(), tokenAccumulator.getTotalOutput()));
-        sink.accept(new AgentEvent.Stopped(reason, stop.message()));
+        sink.accept(new AgentEvent.Stopped(reason, result.failure().message()));
     }
 
     private boolean needsCheck(List<ToolResult> results, String command) {
@@ -378,20 +384,6 @@ public class ReActLoop {
         }
     }
 
-    private List<FailedToolCall> failedBatch(List<ToolCall> calls, List<ToolResult> results) {
-        if (results.stream().anyMatch(ToolResult::success)) {
-            return List.of();
-        }
-        List<FailedToolCall> failures = new ArrayList<>(results.size());
-        for (int i = 0; i < results.size(); i++) {
-            ToolCall call = calls.get(i);
-            ToolResult result = results.get(i);
-            failures.add(new FailedToolCall(call.name(), call.parameters(), call.parseError(),
-                result.errorCategory(), result.summary(), result.errorDetail()));
-        }
-        return failures;
-    }
-
     private void dispatchStopHook(int iteration) {
         if (hookEngine == null) {
             return;
@@ -405,6 +397,4 @@ public class ReActLoop {
         hookEngine.dispatch(HookEvent.Stop, stopPayload, cancelFlag);
     }
 
-    private record FailedToolCall(String name, Map<String, Object> parameters, String parseError,
-                                  String category, String summary, String detail) {}
 }

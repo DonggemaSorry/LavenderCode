@@ -38,7 +38,13 @@ public record Options(
     Boolean coordinatorMode,
 
     @JsonProperty("fork_teammate")
-    Boolean forkTeammate
+    Boolean forkTeammate,
+
+    @JsonProperty("max_concurrent_subagent_requests")
+    int maxConcurrentSubagentRequests,
+
+    @JsonProperty("task_history_limit")
+    int taskHistoryLimit
 ) {
     public Options() {
         this(4096, "");
@@ -46,6 +52,15 @@ public record Options(
 
     public Options(int maxTokens, String systemPrompt) {
         this(maxTokens, systemPrompt, true, false, 120, 30, 2000, 30000, 200, true, false, false);
+    }
+
+    public Options(int maxTokens, String systemPrompt, Boolean toolSystemEnabled,
+                   boolean commandExecutionEnabled, int commandTimeoutSeconds, int fileOperationTimeoutSeconds,
+                   int readFileMaxLines, int commandOutputMaxChars, int searchMaxResults,
+                   Boolean enableSubAgentBackground, Boolean coordinatorMode, Boolean forkTeammate) {
+        this(maxTokens, systemPrompt, toolSystemEnabled, commandExecutionEnabled, commandTimeoutSeconds,
+            fileOperationTimeoutSeconds, readFileMaxLines, commandOutputMaxChars, searchMaxResults,
+            enableSubAgentBackground, coordinatorMode, forkTeammate, 4, 128);
     }
 
     // Only the YAML/JSON boundary needs to distinguish an omitted number from an explicit 0.
@@ -62,7 +77,9 @@ public record Options(
             @JsonProperty("search_max_results") Integer searchMaxResults,
             @JsonProperty("enable_sub_agent_background") Boolean enableSubAgentBackground,
             @JsonProperty("coordinator_mode") Boolean coordinatorMode,
-            @JsonProperty("fork_teammate") Boolean forkTeammate) {
+            @JsonProperty("fork_teammate") Boolean forkTeammate,
+            @JsonProperty("max_concurrent_subagent_requests") Integer maxConcurrentSubagentRequests,
+            @JsonProperty("task_history_limit") Integer taskHistoryLimit) {
         var defaults = new Options();
         return new Options(positive("max_tokens", maxTokens, defaults.maxTokens),
             systemPrompt, toolSystemEnabled, commandExecutionEnabled,
@@ -71,7 +88,9 @@ public record Options(
             positive("read_file_max_lines", readFileMaxLines, defaults.readFileMaxLines),
             positive("command_output_max_chars", commandOutputMaxChars, defaults.commandOutputMaxChars),
             positive("search_max_results", searchMaxResults, defaults.searchMaxResults),
-            enableSubAgentBackground, coordinatorMode, forkTeammate);
+            enableSubAgentBackground, coordinatorMode, forkTeammate,
+            positive("max_concurrent_subagent_requests", maxConcurrentSubagentRequests, defaults.maxConcurrentSubagentRequests),
+            positive("task_history_limit", taskHistoryLimit, defaults.taskHistoryLimit));
     }
 
     private static int positive(String key, Integer value, int fallback) {
@@ -98,6 +117,8 @@ public record Options(
     }
 
     public Options {
+        positive("max_concurrent_subagent_requests", maxConcurrentSubagentRequests, 4);
+        positive("task_history_limit", taskHistoryLimit, 128);
         if (systemPrompt == null) {
             systemPrompt = "";
         }
@@ -120,7 +141,7 @@ public record Options(
             commandExecutionEnabled, commandTimeoutSeconds,
             fileOperationTimeoutSeconds, readFileMaxLines,
             commandOutputMaxChars, searchMaxResults, enableSubAgentBackground,
-            coordinatorMode, forkTeammate);
+            coordinatorMode, forkTeammate, maxConcurrentSubagentRequests, taskHistoryLimit);
     }
 
     public Options withCoordinatorMode(boolean enabled) {
@@ -128,6 +149,6 @@ public record Options(
             commandExecutionEnabled, commandTimeoutSeconds,
             fileOperationTimeoutSeconds, readFileMaxLines,
             commandOutputMaxChars, searchMaxResults, enableSubAgentBackground,
-            enabled, forkTeammate);
+            enabled, forkTeammate, maxConcurrentSubagentRequests, taskHistoryLimit);
     }
 }

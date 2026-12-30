@@ -57,4 +57,35 @@ class ReadFileToolTest {
         assertThat(r.success()).isTrue();
         assertThat(r.content()).contains("1: isolated input");
     }
+
+    @Test void explicitLimitCannotBypassTheConfiguredMaximumOrOverflowOffset() throws Exception {
+        Path file = Files.writeString(dir.resolve("mixed.txt"), "a\r\nb\rc\n\nd");
+        var reader = new ReadFileTool(2);
+        var result = reader.execute(Map.of("path", file.toString(), "limit", Integer.MAX_VALUE, "offset", 2));
+        assertThat(result.content()).isEqualTo("   2: b\n   3: c\n");
+        assertThat(result.truncationInfo()).isEqualTo(new TruncationInfo(5, 2, 1, 2));
+        var empty = reader.execute(Map.of("path", file.toString(), "offset", Integer.MAX_VALUE));
+        assertThat(empty.content()).isEmpty();
+        assertThat(empty.summary()).startsWith("0 行");
+    }
+
+    @Test void oversizedSingleLineCannotExhaustThePreviewOrMasqueradeAsReadBack() throws Exception {
+        Path file = Files.writeString(dir.resolve("long.md"), "x".repeat(700_000) + "\r\nkeep\n");
+        var result = tool.execute(Map.of("path", file.toString()));
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorCategory()).isEqualTo("LINE_TOO_LONG");
+        var later = tool.execute(Map.of("path", file.toString(), "offset", 2));
+        assertThat(later.content()).isEqualTo("   2: keep\n");
+    }
+
+    @Test void previewEndsOnACompleteLineAndReportsHowToContinue() throws Exception {
+        Path file = Files.writeString(dir.resolve("many.txt"), ("中".repeat(80_000) + "\n").repeat(8));
+        var result = tool.execute(Map.of("path", file.toString()));
+        assertThat(result.success()).isTrue();
+        assertThat(result.truncationInfo()).isNotNull();
+        assertThat(result.truncationInfo().totalCount()).isEqualTo(8);
+        assertThat(result.truncationInfo().displayedCount()).isBetween(1, 3);
+        assertThat(result.content().length()).isLessThanOrEqualTo(262144);
+        assertThat(result.content()).endsWith("中\n");
+    }
 }

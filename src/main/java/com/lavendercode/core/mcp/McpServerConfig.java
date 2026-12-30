@@ -2,6 +2,7 @@ package com.lavendercode.core.mcp;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public record McpServerConfig(
         String name,
@@ -10,7 +11,24 @@ public record McpServerConfig(
         List<String> args,
         Map<String, String> env,
         String url,
-        Map<String, String> headers) {
+        Map<String, String> headers,
+        Set<String> trustedReadOnlyTools) {
+
+    public McpServerConfig {
+        trustedReadOnlyTools = Set.copyOf(trustedReadOnlyTools);
+        args = List.copyOf(args);
+        env = Map.copyOf(env);
+        headers = Map.copyOf(headers);
+    }
+
+    public McpServerConfig(String name, McpServerType type, String command, List<String> args,
+                           Map<String, String> env, String url, Map<String, String> headers) {
+        this(name, type, command, args, env, url, headers, Set.of());
+    }
+
+    McpServerConfig withTrustedReadOnlyTools(List<String> names) {
+        return new McpServerConfig(name, type, command, args, env, url, headers, Set.copyOf(names));
+    }
 
     public static McpServerConfig stdio(
             String name, String command, List<String> args, Map<String, String> env) {

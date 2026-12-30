@@ -25,4 +25,12 @@ class ContextWindowDefaultsTest {
         int threshold = ContextWindowDefaults.autoCompactThreshold(window);
         assertThat(threshold).isEqualTo(67_000);
     }
+
+    @Test void smallWindowsUseProportionalMarginsAndLargerOutputsStillGetSpace() {
+        assertThat(ContextWindowDefaults.autoCompactThreshold(8192)).isBetween(4000, 5000);
+        assertThat(ContextWindowDefaults.autoCompactThreshold(8192, 4096)).isBetween(2400, 3000);
+        assertThat(ContextWindowDefaults.manualSummaryInputLimit(8192)).isBetween(5000, 5700);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> ContextWindowDefaults.resolve("openai", -1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

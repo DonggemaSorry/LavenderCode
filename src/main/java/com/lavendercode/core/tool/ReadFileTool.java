@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 
 public class ReadFileTool implements Tool {
+    // Bound materialization independently of configured line count, including on minified files.
+    private static final int MAX_PREVIEW_CHARS = 256 * 1024;
     private final int maxLines;
 
     public ReadFileTool(int maxLines) {
@@ -47,8 +49,7 @@ public class ReadFileTool implements Tool {
 
     @Override
     public ToolResult execute(ToolContext ctx, Map<String, Object> params) {
-        String pathStr = (String) params.get("path");
-        if (pathStr == null || pathStr.isBlank()) {
+        if (!(params.get("path") instanceof String pathStr) || pathStr.isBlank()) {
             return ToolResult.error("INVALID_PARAMETER", "路径无效", "path is null or blank");
         }
         Path path = ctx.resolvePath(pathStr);
@@ -59,36 +60,93 @@ public class ReadFileTool implements Tool {
             return ToolResult.error("FILE_NOT_READABLE", "文件不可读·" + pathStr, pathStr);
         }
 
-        int offset = params.containsKey("offset") ? ((Number) params.get("offset")).intValue() : 1;
-        int limit = params.containsKey("limit") ? ((Number) params.get("limit")).intValue() : maxLines;
-        if (offset < 1) offset = 1;
-        if (limit < 1) limit = maxLines;
-
-        try {
-            List<String> allLines = Files.readAllLines(path);
-            int total = allLines.size();
-            int startIdx = Math.max(0, offset - 1);
-            int endIdx = Math.min(allLines.size(), startIdx + limit);
-            StringBuilder sb = new StringBuilder();
-            for (int i = startIdx; i < endIdx; i++) {
-                int lineNum = i + 1;
-                if (lineNum < 10) sb.append("   ");
-                else if (lineNum < 100) sb.append("  ");
-                else if (lineNum < 1000) sb.append(" ");
-                sb.append(lineNum).append(": ").append(allLines.get(i)).append("\n");
+        if (!Files.isRegularFile(path)) {
+            return ToolResult.error("FILE_NOT_READABLE", "只能读取普通文件", pathStr);
+        }
+        int offset = positiveInt(params.get("offset"), 1);
+        int limit = Math.min(maxLines, positiveInt(params.get("limit"), maxLines));
+        if (offset < 1 || limit < 1) {
+            return ToolResult.error("INVALID_PARAMETER", "offset 和 limit 应为正整数", "");
+        }
+        var preview = new Preview(offset, limit);
+        try (var reader = Files.newBufferedReader(path)) {
+            char[] buffer = new char[8192];
+            int n;
+            while ((n = reader.read(buffer)) >= 0) {
+                ctx.checkActive();
+                preview.accept(buffer, n);
+                if (preview.full && preview.displayed == 0) {
+                    return ToolResult.error("LINE_TOO_LONG", "单行过长，请按内容搜索或跳至下一行", pathStr);
+                }
             }
-            String content = sb.toString();
-            boolean truncated = endIdx < total;
-            String fileName = path.getFileName() != null ? path.getFileName().toString() : pathStr;
-            int displayed = endIdx - startIdx;
-            String summary = displayed + " 行·" + fileName;
-            if (truncated) {
-                return ToolResult.success(summary, content,
-                    new TruncationInfo(total, displayed, offset - 1, limit));
+            preview.endLine();
+            String summary = preview.displayed + " 行·" + path.getFileName();
+            if ((long) offset - 1 + preview.displayed < preview.total) {
+                var info = new TruncationInfo(preview.total, preview.displayed, offset - 1, limit);
+                return ToolResult.success(summary, preview.text.toString(), info);
             }
-            return ToolResult.success(summary, content);
+            return ToolResult.success(summary, preview.text.toString());
         } catch (IOException e) {
             return ToolResult.error("TOOL_ERROR", "读取失败", e.getMessage());
+        }
+    }
+
+    private static int positiveInt(Object value, int fallback) {
+        if (value == null) return fallback;
+        if (!(value instanceof Number n) || n.doubleValue() != n.intValue()) return -1;
+        return n.intValue();
+    }
+
+    // Count every line for pagination, retaining only complete requested lines. readLine() itself
+    // can allocate an unbounded string, so consume UTF-8 through a fixed-size character buffer.
+    private static final class Preview {
+        final StringBuilder text = new StringBuilder();
+        final int offset, limit;
+        int total, displayed, lineStart;
+        boolean full, started, collecting, afterCR;
+
+        Preview(int offset, int limit) {
+            this.offset = offset;
+            this.limit = limit;
+        }
+
+        void accept(char[] buffer, int n) {
+            for (int i = 0; i < n; i++) {
+                char c = buffer[i];
+                if (afterCR && c == '\n') {
+                    afterCR = false;
+                    continue;
+                }
+                afterCR = c == '\r';
+                if (!started) {
+                    started = true;
+                    if (total < Integer.MAX_VALUE) total++;
+                    collecting = total >= offset && displayed < limit && !full;
+                    if (collecting) {
+                        lineStart = text.length();
+                        if (total < 10) text.append("   ");
+                        else if (total < 100) text.append("  ");
+                        else if (total < 1000) text.append(" ");
+                        text.append(total).append(": ");
+                    }
+                }
+                if (collecting && text.length() >= MAX_PREVIEW_CHARS - 1) {
+                    text.setLength(lineStart);
+                    collecting = false;
+                    full = true;
+                }
+                if (c == '\r' || c == '\n') endLine();
+                else if (collecting) text.append(c);
+            }
+        }
+
+        void endLine() {
+            if (collecting) {
+                text.append('\n');
+                displayed++;
+            }
+            collecting = false;
+            started = false;
         }
     }
 }

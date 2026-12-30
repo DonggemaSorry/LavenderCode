@@ -35,20 +35,23 @@ public final class MockStdioMcpServer {
 
     public static void main(String[] args) throws Exception {
         boolean readOnly = args.length > 0 && "readonly".equals(args[0]);
-        run(readOnly);
+        run(readOnly, args.length > 0 ? args[0] : "");
     }
 
-    static void run(boolean readOnly) throws IOException {
+    static void run(boolean readOnly, String mode) throws IOException {
         try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
                 BufferedWriter out =
                         new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8))) {
             String line;
+            int pages = 0;
             while ((line = in.readLine()) != null) {
                 if (line.isBlank()) {
                     continue;
                 }
                 JsonNode request = MAPPER.readTree(line);
-                JsonNode response = respond(request, readOnly);
+                // Keep the fixture finite even when running a client that follows repeated cursors.
+                if (request.path("method").asText().equals("tools/list") && ++pages > 4) mode = "stop";
+                JsonNode response = respond(request, readOnly, mode);
                 if (response != null) {
                     out.write(MAPPER.writeValueAsString(response));
                     out.newLine();
@@ -58,7 +61,7 @@ public final class MockStdioMcpServer {
         }
     }
 
-    static JsonNode respond(JsonNode request, boolean readOnly) {
+    static JsonNode respond(JsonNode request, boolean readOnly, String mode) {
         if (!request.has("id") || request.get("id").isNull()) {
             return null;
         }
@@ -81,7 +84,11 @@ public final class MockStdioMcpServer {
             case "tools/list" -> {
                 ArrayNode tools = MAPPER.createArrayNode();
                 ObjectNode tool = MAPPER.createObjectNode();
-                tool.put("name", "echo");
+                boolean next = !request.path("params").path("cursor").asText("").isEmpty();
+                tool.put("name", next ? "second" : "echo");
+                if (mode.equals("repeated") || (mode.equals("paged") && !next)) {
+                    result.put("nextCursor", "next");
+                }
                 tool.put("description", "Echo tool");
                 ObjectNode inputSchema = MAPPER.createObjectNode();
                 inputSchema.put("type", "object");
@@ -104,7 +111,12 @@ public final class MockStdioMcpServer {
                 ArrayNode content = MAPPER.createArrayNode();
                 ObjectNode text = MAPPER.createObjectNode();
                 text.put("type", "text");
-                text.put("text", "echo:" + message);
+                if (mode.equals("environment")) {
+                    text.put("text", "unrelated=" + (System.getenv("LAVENDER_UNRELATED_FIXTURE") != null)
+                            + ",configured=" + "ok".equals(System.getenv("LAVENDER_CONFIGURED_FIXTURE")));
+                } else {
+                    text.put("text", "echo:" + message);
+                }
                 content.add(text);
                 result.set("content", content);
                 result.put("isError", false);

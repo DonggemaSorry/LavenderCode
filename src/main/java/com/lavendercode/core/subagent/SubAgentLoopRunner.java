@@ -2,6 +2,10 @@ package com.lavendercode.core.subagent;
 
 import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.core.config.LlmConfig;
+import com.lavendercode.core.context.ContextWindowDefaults;
+import com.lavendercode.core.context.TokenEstimator;
+import com.lavendercode.core.prompt.PromptContext;
+import com.lavendercode.core.task.SubAgentRequestGate;
 import com.lavendercode.core.provider.LlmProvider;
 import com.lavendercode.core.provider.StreamEventIterator;
 import com.lavendercode.core.provider.UsageLedger;
@@ -11,6 +15,7 @@ import com.lavendercode.core.team.TeammateContext;
 import com.lavendercode.core.task.TaskFailure;
 import com.lavendercode.core.task.TaskStatus;
 import com.lavendercode.core.tool.ToolCall;
+import com.lavendercode.core.tool.ToolProgressGuard;
 import com.lavendercode.core.tool.ToolDefinition;
 import com.lavendercode.core.tool.ToolRegistry;
 import com.lavendercode.core.tool.ToolResult;
@@ -30,6 +35,7 @@ public final class SubAgentLoopRunner {
     private final int maxTurns;
     private final boolean planMode;
     private final UsageLedger.Meter meter;
+    private final SubAgentRequestGate requests;
 
     public SubAgentLoopRunner(LlmProvider provider, LlmConfig config,
                               ToolBatchExecutor toolExecutor, int maxTurns) {
@@ -43,6 +49,12 @@ public final class SubAgentLoopRunner {
 
     SubAgentLoopRunner(LlmProvider provider, LlmConfig config, ToolBatchExecutor toolExecutor,
                        int maxTurns, boolean planMode, UsageLedger.Meter meter) {
+        this(provider, config, toolExecutor, maxTurns, planMode, meter, null);
+    }
+
+    SubAgentLoopRunner(LlmProvider provider, LlmConfig config, ToolBatchExecutor toolExecutor,
+                       int maxTurns, boolean planMode, UsageLedger.Meter meter, SubAgentRequestGate requests) {
+        this.requests = requests != null ? requests : new SubAgentRequestGate(1);
         this.provider = provider;
         this.meter = meter;
         this.config = config;
@@ -61,6 +73,7 @@ public final class SubAgentLoopRunner {
             var tool = ToolRegistry.get(d.name());
             return tool != null && (tool.isReadOnly() || (teammate && d.name().equals("TeamSendMessage")));
         }).toList() : List.<ToolDefinition>of();
+        var guard = new ToolProgressGuard();
         for (int iteration = 1; iteration <= maxTurns; iteration++) {
             if (cancelFlag.get()) {
                 break;
@@ -80,9 +93,21 @@ public final class SubAgentLoopRunner {
             }
             var available = planning ? planningTools : toolDefs;
             var allowed = available.stream().map(ToolDefinition::name).collect(java.util.stream.Collectors.toSet());
-            StreamEventIterator iter = meter.open(() -> provider.streamChat(session.getHistory(), config, available));
-            StreamRoundCollector collector = new StreamRoundCollector();
-            StreamRoundCollector.SubAgentRoundResult result = collector.consume(iter, cancelFlag);
+            var history = session.getHistory();
+            if (config != null && !config.providers().isEmpty()) {
+                var target = config.providers().getFirst();
+                int limit = ContextWindowDefaults.resolve(target.protocol(), target.contextWindow());
+                var prompt = new PromptContext(config.options().systemPrompt(), "", List.of());
+                long estimate = (long) new TokenEstimator().estimateMessages(history)
+                    + TokenEstimator.promptTokens(prompt, available) + config.options().maxTokens();
+                if (estimate > limit) {
+                    throw new TaskFailure(TaskStatus.LIMIT_REACHED, "子 Agent 输入与输出预算超过上下文，请拆分任务");
+                }
+            }
+            var result = requests.run(cancelFlag, () -> {
+                StreamEventIterator iter = meter.open(() -> provider.streamChat(history, config, available));
+                return new StreamRoundCollector().consume(iter, cancelFlag);
+            });
 
             if (cancelFlag.get()) break;
             if (result.hasError()) {
@@ -117,8 +142,11 @@ public final class SubAgentLoopRunner {
                 throw new IllegalStateException("子 Agent 工具操作结果待核查，已停止执行");
             }
 
-            if (cancelFlag.get()) {
-                break;
+            if (cancelFlag.get()) break;
+            var stop = guard.observe(result.toolCalls(), toolResults);
+            if (stop != ToolProgressGuard.Stop.NONE) {
+                throw new TaskFailure(TaskStatus.LIMIT_REACHED, stop == ToolProgressGuard.Stop.NO_PROGRESS
+                        ? "子 Agent 重复查询相同内容，已停止" : "子 Agent 连续三轮遇到相同的工具失败，已停止");
             }
         }
         if (cancelFlag.get()) throw new TaskFailure(TaskStatus.CANCELLED, "子 Agent 已取消");

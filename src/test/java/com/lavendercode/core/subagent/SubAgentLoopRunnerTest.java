@@ -137,7 +137,7 @@ class SubAgentLoopRunnerTest {
                 available.add(tools.stream().map(ToolDefinition::name).toList());
                 int n = round.incrementAndGet();
                 if (n == 1) com.lavendercode.core.team.PlanApprovalState.markApproved();
-                if (n > 2) return eventIterator(new StreamEvent.StreamComplete());
+                if (n > 2) return eventIterator(new StreamEvent.ContentDelta("done"), new StreamEvent.StreamComplete());
                 return eventIterator(new StreamEvent.ToolCallEnd("call-" + n, "write_file",
                     Map.of("path", "step-" + n, "content", "test")), new StreamEvent.StreamComplete());
             }

@@ -45,10 +45,7 @@ public class RoundCollector {
                         accumulator.append(tcd.toolCallId(), tcd.jsonFragment());
                     }
                     case StreamEvent.ToolCallEnd tce -> {
-                        ToolCall call = accumulator.complete(tce.toolCallId());
-                        if (call == null) {
-                            call = new ToolCall(tce.toolCallId(), tce.toolName(), tce.parameters());
-                        }
+                        ToolCall call = accumulator.finishCall(tce.toolCallId(), tce.toolName(), tce.parameters());
                         completedCalls.add(call);
                         outputEmitted = true;
                         sink.accept(new AgentEvent.ToolCallEnd(call));
@@ -65,8 +62,11 @@ public class RoundCollector {
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
-                        if (!accumulator.isEmpty()) {
-                            failure = new StreamEvent.StreamError("工具参数流不完整", 0);
+                        if (accumulator.incomplete() || (completedCalls.isEmpty() && fullText.toString().isBlank())) {
+                            completedCalls.clear();
+                            String reason = accumulator.incomplete() ? "工具参数或调用标识不完整" : "模型没有返回有效文本或工具调用";
+                            failure = new StreamEvent.StreamError(reason, 0, false, false,
+                                    StreamEvent.OutputStop.INCOMPLETE);
                         }
                         return finish();
                     }

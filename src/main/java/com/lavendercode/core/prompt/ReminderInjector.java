@@ -11,7 +11,7 @@ public class ReminderInjector {
     private static final String PLAN_FULL = """
         <system-reminder>
         You are in PLAN MODE. Only read-only tools are available
-        (read_file, glob, grep). DO NOT attempt to write, edit, or execute commands.
+        (see the provided tool definitions). DO NOT attempt to write, edit, or execute commands.
         Your goal is to explore the codebase and produce a clear, actionable plan.
         After exploring, provide a step-by-step plan describing what files to
         read/modify and what commands to run. The user will switch to /do to execute.
@@ -48,7 +48,7 @@ public class ReminderInjector {
             var reminders = hookQueue.drain();
             for (String r : reminders) {
                 if (!sb.isEmpty()) sb.append('\n');
-                sb.append("<system-reminder>").append(r).append("</system-reminder>");
+                sb.append("<system-reminder>").append(ReminderText.field(r, 4096)).append("</system-reminder>");
             }
         }
         if (taskQueue != null) {

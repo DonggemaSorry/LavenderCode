@@ -5,6 +5,7 @@ import com.lavendercode.core.config.LlmConfig;
 import com.lavendercode.core.config.ProviderConfig;
 import com.lavendercode.core.provider.LlmProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.List;
@@ -16,6 +17,14 @@ class CommandContextImplTest {
 
     @TempDir
     Path projectRoot;
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+
+    @AfterEach void closeTimer() { scheduler.shutdownNow(); }
+
+    @Test void usageIncludesConcurrentRequestLimits() {
+        var ctx = new CommandContextImpl(createOrchestrator(), null, null);
+        assertThat(ctx.usageReport()).contains("子 Agent 请求", "进行中 0/4", "峰值 0");
+    }
 
     @Test
     void currentModeLabelReturnsModeLabel() {
@@ -59,22 +68,25 @@ class CommandContextImplTest {
     void injectUserMessageSendsAddUserMessage() throws Exception {
         var orch = createOrchestrator();
         var ctx = new CommandContextImpl(orch, null, null);
-        new Thread(orch::run).start();
-        ctx.injectUserMessage("injected text");
-        RenderEvent event = null;
-        for (int i = 0; i < 20; i++) {
-            event = orch.renderQueue.poll(500, TimeUnit.MILLISECONDS);
-            if (event instanceof RenderEvent.AddUserMessage) break;
+        Thread worker = Thread.startVirtualThread(orch::run);
+        try {
+            ctx.injectUserMessage("injected text");
+            RenderEvent event = null;
+            for (int i = 0; i < 20; i++) {
+                event = orch.renderQueue.poll(500, TimeUnit.MILLISECONDS);
+                if (event instanceof RenderEvent.AddUserMessage) break;
+            }
+            assertThat(event).isInstanceOf(RenderEvent.AddUserMessage.class);
+            assertThat(((RenderEvent.AddUserMessage) event).text()).isEqualTo("injected text");
+        } finally {
+            orch.inputQueue.put(new InputEvent.Shutdown());
+            assertThat(worker.join(java.time.Duration.ofSeconds(3))).isTrue();
         }
-        assertThat(event).isInstanceOf(RenderEvent.AddUserMessage.class);
-        assertThat(((RenderEvent.AddUserMessage) event).text()).isEqualTo("injected text");
-        orch.inputQueue.put(new InputEvent.Shutdown());
     }
 
     private NetworkOrchestrator createOrchestrator() {
         var inputQueue = new LinkedBlockingQueue<InputEvent>();
         var renderQueue = new LinkedBlockingQueue<RenderEvent>();
-        var scheduler = Executors.newSingleThreadScheduledExecutor();
         var deltaBuffer = new DeltaBuffer(scheduler, renderQueue);
         var sessionManager = new InMemorySessionManager();
         var provider = mock(LlmProvider.class);

@@ -40,26 +40,33 @@ public final class McpConfigLoader {
         }
         try {
             JsonNode root = MAPPER.readTree(path.toFile());
+            if (root == null) return;
             JsonNode servers = root.get("mcp_servers");
             if (servers == null || !servers.isObject()) {
                 return;
             }
             servers.fields().forEachRemaining(entry -> merged.put(entry.getKey(), entry.getValue()));
         } catch (IOException ex) {
-            System.err.println("WARN: failed to parse MCP config " + path + ": " + ex.getMessage());
+            System.err.println("WARN: failed to parse MCP config " + path + " (" + ex.getClass().getSimpleName() + ")");
         }
     }
 
     private static Optional<McpServerConfig> parseServer(String name, JsonNode node) {
+        if (!McpToolNaming.isValidRegistryName(name)) {
+            System.err.println("WARN: skipped invalid MCP server name");
+            return Optional.empty();
+        }
         McpServerType type = McpServerType.fromYaml(text(node, "type"));
         if (type == null) {
             System.err.println("WARN: MCP server '" + name + "' skipped: invalid or missing type");
             return Optional.empty();
         }
-        return switch (type) {
+        var parsed = switch (type) {
             case STDIO -> parseStdio(name, node);
             case HTTP -> parseHttp(name, node);
         };
+        return parsed.map(server -> server.withTrustedReadOnlyTools(
+                readStringList(node.get("trusted_read_only_tools"))));
     }
 
     private static Optional<McpServerConfig> parseStdio(String name, JsonNode node) {

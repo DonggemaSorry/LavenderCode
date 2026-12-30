@@ -40,7 +40,7 @@ public class DeltaBuffer {
 
     private final List<BufferedEvent> events = new ArrayList<>();
     private ScheduledFuture<?> scheduledFlush;
-    private volatile boolean flushing;
+    private final Object delivery = new Object();
     private final Object lock = new Object();
     private final ScheduledExecutorService timerScheduler;
     private final BlockingQueue<RenderEvent> renderQueue;
@@ -58,59 +58,43 @@ public class DeltaBuffer {
         }
     }
 
+    // Serialize publication, not appends. Finalization must wait for an in-flight timer batch.
     public void forceFlush() {
-        cancelTimer();
-        doFlush();
-        while (hasPending()) {
-            cancelTimer();
-            doFlush();
+        synchronized (delivery) {
+            List<BufferedEvent> snapshot;
+            synchronized (lock) {
+                cancelTimer();
+                if (events.isEmpty()) return;
+                snapshot = new ArrayList<>(events);
+                events.clear();
+            }
+            try {
+                for (var event : buildBatch(snapshot)) renderQueue.put(event);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    /** Discard all pending buffered events without converting to render events. */
     public void clear() {
-        cancelTimer();
-        synchronized (lock) {
-            events.clear();
+        synchronized (delivery) {
+            synchronized (lock) {
+                cancelTimer();
+                events.clear();
+            }
         }
     }
 
     private void scheduleIfNeeded() {
-        if (scheduledFlush == null || scheduledFlush.isDone()) {
-            scheduledFlush = timerScheduler.schedule(this::doFlush, 50, TimeUnit.MILLISECONDS);
+        if (scheduledFlush == null) {
+            scheduledFlush = timerScheduler.schedule(this::forceFlush, 50, TimeUnit.MILLISECONDS);
         }
     }
 
     private void cancelTimer() {
-        synchronized (lock) {
-            if (scheduledFlush != null && !scheduledFlush.isDone()) {
-                scheduledFlush.cancel(false);
-            }
-        }
-    }
-
-    private boolean hasPending() {
-        synchronized (lock) { return !events.isEmpty(); }
-    }
-
-    private void doFlush() {
-        List<BufferedEvent> snapshot;
-        synchronized (lock) {
-            if (flushing) return;
-            flushing = true;
-            snapshot = new ArrayList<>(events);
-            events.clear();
-        }
-
-        try {
-            List<RenderEvent> batch = buildBatch(snapshot);
-            for (RenderEvent e : batch) {
-                renderQueue.put(e);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } finally {
-            flushing = false;
+        if (scheduledFlush != null) {
+            scheduledFlush.cancel(false);
+            scheduledFlush = null;
         }
     }
 

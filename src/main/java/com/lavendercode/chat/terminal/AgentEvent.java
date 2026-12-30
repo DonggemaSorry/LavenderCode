@@ -15,13 +15,15 @@ public sealed interface AgentEvent
     record Usage(int inputTokens, int outputTokens) implements AgentEvent {}
     record RoundStart(int round) implements AgentEvent {}
     record RoundEnd(int round) implements AgentEvent {}
-    record Complete() implements AgentEvent {}
+    record Complete(boolean verified) implements AgentEvent {
+        public Complete() { this(false); }
+    }
     record Stopped(StopReason reason, String message) implements AgentEvent {}
     record Error(String message) implements AgentEvent {}
 
     enum StopReason {
         NATURAL_COMPLETION, MAX_ITERATIONS, USER_CANCELLED, UNKNOWN_TOOLS, STREAM_ERROR,
         MODEL_TRUNCATED, MODEL_FILTERED, MODEL_INCOMPLETE,
-        REPEATED_TOOL_FAILURE, UNCERTAIN_TOOL_EFFECT, VERIFICATION_REQUIRED, VERIFICATION_FAILED
+        REPEATED_TOOL_FAILURE, NO_PROGRESS, UNCERTAIN_TOOL_EFFECT, VERIFICATION_REQUIRED, VERIFICATION_FAILED
     }
 }

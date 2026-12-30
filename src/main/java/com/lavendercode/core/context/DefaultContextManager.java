@@ -2,6 +2,7 @@ package com.lavendercode.core.context;
 
 import com.lavendercode.chat.session.SessionManager;
 import com.lavendercode.chat.terminal.RoundResult;
+import com.lavendercode.core.prompt.PromptContext;
 import com.lavendercode.core.provider.Message;
 import com.lavendercode.core.provider.Role;
 import com.lavendercode.core.tool.ToolCall;
@@ -17,6 +18,10 @@ public final class DefaultContextManager implements ContextManager {
     private final TokenEstimator tokenEstimator;
     private final FileReadTracker fileReadTracker;
     private final int contextWindow;
+    private PromptContext prompt;
+    private int maxOutput;
+    private int overhead;
+    private int previousOverhead;
     private final AutoCompactCircuitBreaker circuitBreaker;
 
     public DefaultContextManager(SessionManager sessionManager,
@@ -36,13 +41,21 @@ public final class DefaultContextManager implements ContextManager {
     }
 
     @Override
+    public void prepareRequest(PromptContext prompt, int maxOutput) {
+        this.prompt = prompt;
+        this.maxOutput = maxOutput;
+    }
+
+    @Override
     public ManageOutcome manageContext(CompactTrigger trigger, List<ToolDefinition> toolDefs) {
         if (trigger != CompactTrigger.AUTO) {
             return ManageOutcome.UNCHANGED;
         }
         layer1.offloadAndSnip();
-        int estimate = tokenEstimator.estimateMessages(sessionManager.getHistory());
-        int threshold = ContextWindowDefaults.autoCompactThreshold(contextWindow);
+        overhead = TokenEstimator.promptTokens(prompt, toolDefs);
+        if ((long) overhead + maxOutput >= contextWindow) return ManageOutcome.OVERFLOW;
+        int estimate = tokenEstimator.estimateRequest(sessionManager.getHistory(), overhead, previousOverhead);
+        int threshold = ContextWindowDefaults.autoCompactThreshold(contextWindow, maxOutput);
         if (estimate >= threshold && !circuitBreaker.isTripped()) {
             CompactResult result = compactionService.compact(CompactTrigger.AUTO, toolDefs);
             if (result.success()) {
@@ -65,6 +78,7 @@ public final class DefaultContextManager implements ContextManager {
         var covered = new java.util.ArrayList<>(sessionManager.getHistory());
         covered.add(result.noTools() ? new Message(Role.ASSISTANT, result.fullText())
             : Message.assistantWithTools(result.toolCalls()));
+        previousOverhead = overhead;
         tokenEstimator.replaceAnchor(result.inputTokens(), 0, 0, result.outputTokens());
         tokenEstimator.syncCharCount(covered);
     }
@@ -76,6 +90,7 @@ public final class DefaultContextManager implements ContextManager {
 
     @Override
     public void resetAnchor() {
+        previousOverhead = 0;
         tokenEstimator.resetAnchor();
     }
 

@@ -35,13 +35,13 @@ class AgentUsageAccountingTest {
             int n = attempts.incrementAndGet();
             return switch (scenario.get()) {
                 case "retry" -> n == 1 ? stream(new StreamEvent.Usage(20,2),
-                    new StreamEvent.StreamError("busy",503)) : stream(new StreamEvent.Usage(10,1),done());
-                case "absent" -> stream(done());
+                    new StreamEvent.StreamError("busy",503)) : stream(new StreamEvent.Usage(10,1),new StreamEvent.ContentDelta("ok"),done());
+                case "absent" -> stream(new StreamEvent.ContentDelta("ok"), done());
                 case "truncated" -> stream(new StreamEvent.ContentDelta("partial"),new StreamEvent.Usage(10,2));
                 case "open-failed" -> throw new IllegalStateException("no connection");
-                case "zero" -> stream(new StreamEvent.Usage(0,0),done());
+                case "zero" -> stream(new StreamEvent.Usage(0,0),new StreamEvent.ContentDelta("ok"),done());
                 case "failure" -> stream(new StreamEvent.Usage(17,3),new StreamEvent.StreamError("error",400));
-                default -> stream(new StreamEvent.Usage(10,1,2,3),new StreamEvent.Usage(10,5,2,3),done());
+                default -> stream(new StreamEvent.Usage(10,1,2,3),new StreamEvent.Usage(10,5,2,3),new StreamEvent.ContentDelta("ok"),done());
             };
         }
     };

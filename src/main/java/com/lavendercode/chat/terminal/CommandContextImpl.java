@@ -25,7 +25,7 @@ final class CommandContextImpl implements CommandContext {
     @Override public String currentModeLabel() { return orch.modeManager.displayLabel(); }
     @Override public int totalInputTokens() { return orch.tokenAccumulator.getTotalInput(); }
     @Override public int totalOutputTokens() { return orch.tokenAccumulator.getTotalOutput(); }
-    @Override public String usageReport() { return orch.tokenAccumulator.report(); }
+    @Override public String usageReport() { return orch.tokenAccumulator.report() + "\n" + orch.requestStatus(); }
     @Override public int toolCount() { return orch.modeManager.getToolDefinitions(orch.options.toolSystemEnabled()).size(); }
     @Override public int memoryEntryCount() { return orch.memoryService != null ? orch.memoryService.fileNames().size() : 0; }
     @Override public String modelName() { return orch.modelName; }

@@ -82,4 +82,30 @@ class DeltaBufferTest {
         assertThat(event).isInstanceOf(RenderEvent.AddSystemMessage.class);
         assertThat(((RenderEvent.AddSystemMessage) event).text()).contains("fail");
     }
+
+    @Test void forceFlushWaitsForInFlightDeliveryAndDoesNotStrandLaterChunks() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var queue = new LinkedBlockingQueue<RenderEvent>() {
+            @Override public void put(RenderEvent event) throws InterruptedException {
+                entered.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("blocked");
+                super.put(event);
+            }
+        };
+        var b = new DeltaBuffer(scheduler, queue);
+        b.append(new DeltaBuffer.BufferedEvent(DeltaBuffer.BufferedEvent.Type.CONTENT_DELTA, "first", 0));
+        assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+        var flush = CompletableFuture.runAsync(b::forceFlush);
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> flush.get(120, TimeUnit.MILLISECONDS))
+                .isInstanceOf(TimeoutException.class);
+            b.append(new DeltaBuffer.BufferedEvent(DeltaBuffer.BufferedEvent.Type.CONTENT_DELTA, "later", 0));
+        } finally {
+            release.countDown();
+        }
+        flush.get(2, TimeUnit.SECONDS);
+        assertThat(queue.poll(1, TimeUnit.SECONDS)).isEqualTo(new RenderEvent.AppendToMessage("first"));
+        assertThat(queue.poll(1, TimeUnit.SECONDS)).isEqualTo(new RenderEvent.AppendToMessage("later"));
+    }
 }

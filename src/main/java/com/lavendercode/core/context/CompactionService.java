@@ -69,15 +69,7 @@ public final class CompactionService {
             String parsed = SummaryResponseParser.extractSummary(summaryText);
             if (parsed.isBlank()) throw new CompactionException("摘要为空，保留原上下文");
 
-            List<Message> tail = tailSelector.select(history);
-            List<Message> newHistory = new ArrayList<>();
-            newHistory.add(new Message(Role.USER, "## Conversation Summary\n" + parsed));
-            newHistory.addAll(recoveryBuilder.build(toolDefs));
-            // A long sequence of tool calls can push the active user request entirely out of the tail.
-            if (tail.stream().noneMatch(m -> m.role() == Role.USER)) {
-                history.reversed().stream().filter(m -> m.role() == Role.USER).findFirst().ifPresent(newHistory::add);
-            }
-            newHistory.addAll(tail);
+            List<Message> newHistory = rebuild(history, parsed, toolDefs);
             int tokensAfter = tokenEstimator.estimateUnanchored(newHistory);
             var usage = SummaryUsage.total(attempts);
             sessionManager.replaceHistory(newHistory);
@@ -102,8 +94,37 @@ public final class CompactionService {
         }
     }
 
+    private int inputBudget(List<ToolDefinition> tools) {
+        var options = config.options();
+        var prompt = new com.lavendercode.core.prompt.PromptContext(options.systemPrompt(), "", List.of());
+        return ContextWindowDefaults.manualSummaryInputLimit(contextWindow, options.maxTokens())
+            - TokenEstimator.promptTokens(prompt, tools);
+    }
+
+    private List<Message> rebuild(List<Message> history, String parsed, List<ToolDefinition> tools) {
+        var tail = new ArrayList<>(tailSelector.select(history));
+        if (tail.stream().noneMatch(m -> m.role() == Role.USER)) {
+            history.reversed().stream().filter(m -> m.role() == Role.USER).findFirst().ifPresent(m -> tail.addFirst(m));
+        }
+        var prefix = new ArrayList<Message>();
+        prefix.add(new Message(Role.USER, "## Conversation Summary\n" + parsed));
+        prefix.addAll(recoveryBuilder.build(tools));
+        int limit = inputBudget(tools);
+        // Recovery snapshots are optional. The summary boundary and latest user turn are mandatory.
+        int activeTokens = tail.reversed().stream().filter(m -> m.role() == Role.USER).findFirst()
+            .map(m -> tokenEstimator.estimateUnanchored(List.of(m))).orElse(0);
+        if ((long) tokenEstimator.estimateUnanchored(prefix) + activeTokens > limit) {
+            prefix.subList(1, prefix.size() - 1).clear();
+        }
+        prefix.addAll(ContextSlice.fit(tail, limit - tokenEstimator.estimateUnanchored(prefix), tokenEstimator));
+        return prefix;
+    }
+
     private String requestSummary(List<Message> history, List<StreamEvent.Usage> attempts) {
-        List<List<Message>> groups = MessageGroupDropper.group(history);
+        int budget = inputBudget(List.of()) - tokenEstimator.estimateUnanchored(buildSummaryInput(List.of()));
+        var selected = ContextSlice.fit(history, budget, tokenEstimator);
+        if (selected.isEmpty() && !history.isEmpty()) throw new CompactionException("没有可完整保留的消息组");
+        List<List<Message>> groups = MessageGroupDropper.group(selected);
         int ptlAttempts = 0;
 
         while (true) {

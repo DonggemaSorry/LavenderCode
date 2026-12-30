@@ -22,6 +22,8 @@ options:
   command_output_max_chars: 30000
   search_max_results: 200
   enable_sub_agent_background: true
+  max_concurrent_subagent_requests: 4  # Shared by foreground, background and teammate model streams
+  task_history_limit: 128             # Finished tasks only, across local sessions
 
 # Optional top-level settings. Leave commented to inherit the selected provider
 # and avoid automatic commands. Each route refers to one configured provider name.
@@ -36,3 +38,12 @@ options:
 # verification:
 #   command: "mvn -o test"
 #   max_checks: 2   # 1 to 5 automatic checks per run, default 2
+
+# MCP uses a separate file. Put a reviewed block below in ~/.LavenderCode/config.yaml
+# or the project's .LavenderCode.yaml. Do not place it in the model config.
+# Remote readOnlyHint alone never grants read-only execution.
+# mcp_servers:
+#   docs:
+#     type: stdio
+#     command: verified-local-server
+#     trusted_read_only_tools: [lookup]    # exact remote names, defaults to []

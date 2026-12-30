@@ -90,7 +90,9 @@ public final class ToolExecution {
                 return execution.stop(worker, tool, false);
             }
             String detail = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
-            if (cause instanceof IllegalArgumentException) {
+            // An exception from a mutating plugin can follow a committed write. Only an explicit
+            // validation result (before mutation) is evidence that retrying is safe.
+            if (cause instanceof IllegalArgumentException && tool.isReadOnly()) {
                 return ToolResult.error("INVALID_PARAMETER", "参数错误·" + tool.name(), detail);
             }
             return ToolResult.error("TOOL_ERROR", "执行失败·" + tool.name(), detail);

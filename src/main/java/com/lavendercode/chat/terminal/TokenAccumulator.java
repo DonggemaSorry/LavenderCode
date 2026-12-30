@@ -1,6 +1,8 @@
 package com.lavendercode.chat.terminal;
 
+import com.lavendercode.core.provider.RequestTiming;
 import com.lavendercode.core.provider.StreamEvent;
+import java.util.Locale;
 import com.lavendercode.core.provider.UsageLedger;
 import com.lavendercode.core.provider.UsageLedger.Counts;
 import com.lavendercode.core.provider.UsageLedger.Kind;
@@ -23,7 +25,9 @@ public class TokenAccumulator {
         var snapshot = ledger.snapshot();
         var out = new StringBuilder();
         append(out, "当前任务", snapshot.task());
+        appendTiming(out, snapshot.taskTiming());
         append(out, "本次会话", snapshot.session());
+        appendTiming(out, snapshot.sessionTiming());
         for (Kind kind : Kind.values()) {
             String name = switch (kind) {
                 case MAIN -> "主请求";
@@ -48,7 +52,32 @@ public class TokenAccumulator {
             if (counts.reported() < counts.requests()) {
                 out.append("，未上报 ").append(counts.requests() - counts.reported());
             }
+            var cache = counts.cache();
+            if (cache.reports() > 0) {
+                out.append(" · 缓存读取 ").append(cache.read()).append("/").append(cache.input());
+                if (cache.input() > 0) {
+                    out.append(String.format(Locale.ROOT, " (%.1f%%)", 100.0 * cache.read() / cache.input()));
+                }
+                out.append("，写入 ").append(cache.created());
+            }
+            out.append(" · 缓存明细 ").append(cache.reports()).append("/").append(counts.requests());
         }
         out.append('\n');
+    }
+
+    private static void appendTiming(StringBuilder out, RequestTiming.Window window) {
+        if (window.attempts() == 0) return;
+        out.append("  最近 ").append(window.attempts()).append(" 次流式请求");
+        appendLatency(out, "首字 TTFT", window.text(), window.attempts());
+        appendLatency(out, "首个工具", window.tool(), window.attempts());
+        out.append('\n');
+    }
+
+    private static void appendLatency(StringBuilder out, String name, RequestTiming.Distribution d, int attempts) {
+        out.append(" · ").append(name).append(" ").append(d.samples()).append("/").append(attempts);
+        if (d.samples() > 0) {
+            out.append(String.format(Locale.ROOT, " P50 %.2f ms P95 %.2f ms",
+                d.p50Nanos() / 1e6, d.p95Nanos() / 1e6));
+        }
     }
 }

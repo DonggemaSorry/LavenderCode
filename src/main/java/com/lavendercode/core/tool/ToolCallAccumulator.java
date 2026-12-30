@@ -1,11 +1,15 @@
 package com.lavendercode.core.tool;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Accumulates streaming JSON parameter fragments by toolCallId, producing complete ToolCall objects.
@@ -16,11 +20,21 @@ import java.util.Map;
  *   ToolCall call = accumulator.complete("toolu_01");
  */
 public class ToolCallAccumulator {
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+
+    private final Set<String> completed = new HashSet<>();
+    private boolean invalid;
 
     private final Map<String, Accum> accumulators = new LinkedHashMap<>();
 
     public void start(String toolCallId, String toolName) {
+        if (toolCallId == null || toolCallId.isBlank() || toolName == null || toolName.isBlank()
+                || completed.contains(toolCallId) || accumulators.containsKey(toolCallId)) {
+            invalid = true;
+            return;
+        }
         accumulators.put(toolCallId, new Accum(toolCallId, toolName));
     }
 
@@ -28,6 +42,8 @@ public class ToolCallAccumulator {
         Accum acc = accumulators.get(toolCallId);
         if (acc != null) {
             acc.jsonBuffer.append(jsonFragment);
+        } else {
+            invalid = true;
         }
     }
 
@@ -46,6 +62,29 @@ public class ToolCallAccumulator {
         }
     }
 
+    /** Some providers deliver an entire call as one event. Both forms share the same ID checks. */
+    public ToolCall finishCall(String id, String name, Map<String, Object> parameters) {
+        var pending = accumulators.get(id);
+        ToolCall call;
+        if (pending == null || pending.jsonBuffer.isEmpty()) {
+            if (pending != null && !pending.toolName.equals(name)) invalid = true;
+            accumulators.remove(id);
+            call = new ToolCall(id, name, parameters);
+        } else {
+            call = complete(id);
+            if (parameters != null && !parameters.isEmpty() && !parameters.equals(call.parameters())) invalid = true;
+        }
+        if (id == null || id.isBlank() || name == null || name.isBlank() || !completed.add(id)
+                || !name.equals(call.name()) || call.parameters() == null || call.parseError() != null) {
+            invalid = true;
+        }
+        return call;
+    }
+
+    public boolean incomplete() {
+        return invalid || !accumulators.isEmpty();
+    }
+
     public List<String> pendingIds() {
         return new ArrayList<>(accumulators.keySet());
     }
@@ -56,6 +95,8 @@ public class ToolCallAccumulator {
 
     public void clear() {
         accumulators.clear();
+        invalid = false;
+        completed.clear();
     }
 
     private static class Accum {

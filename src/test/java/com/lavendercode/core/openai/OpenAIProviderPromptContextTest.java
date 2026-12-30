@@ -24,6 +24,25 @@ class OpenAIProviderPromptContextTest {
     }
     @AfterEach void tearDown() throws Exception { mockServer.shutdown(); }
 
+    @Test void recognizesDeepSeekCacheUsageWithoutAddingItToTheInputAgain() {
+        var sink = new java.util.ArrayList<StreamEvent>();
+        var parser = new OpenAIStreamParser();
+        parser.parse("""
+            {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,
+            "prompt_cache_hit_tokens":80,"prompt_cache_miss_tokens":20}}
+            """, sink::add);
+        assertThat(sink).containsExactly(new StreamEvent.Usage(100,7,0,80));
+    }
+
+    @Test void standardCacheDetailTakesPrecedenceWhenBothFieldsArePresent() {
+        var sink = new java.util.ArrayList<StreamEvent>();
+        new OpenAIStreamParser().parse("""
+            {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,
+            "prompt_tokens_details":{"cached_tokens":20},"prompt_cache_hit_tokens":80}}
+            """, sink::add);
+        assertThat(sink).containsExactly(new StreamEvent.Usage(100,7,0,20));
+    }
+
     private LlmConfig config(String baseUrl) {
         return new LlmConfig(
             List.of(ProviderConfig.of("openai", "openai", "gpt-4o", baseUrl, "sk-test", null)),
@@ -124,8 +143,25 @@ class OpenAIProviderPromptContextTest {
     }
 
     @Test
-    void existingTestsStillPass() {
-        // Marker test — run existing OpenAIProviderTest separately
-        assertThat(true).isTrue();
+    void malformedBreakdownsAreNotCountedAsReportedZeroHits() {
+        for (String value : List.of("null", "-1", "1.5", "999999999999", "\"3\"")) {
+            var sink = new java.util.ArrayList<StreamEvent>();
+            new OpenAIStreamParser().parse("""
+                {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,
+                "prompt_cache_hit_tokens":%s}}
+                """.formatted(value), sink::add);
+            assertThat(sink).containsExactly(new StreamEvent.Usage(100, 7));
+        }
+    }
+
+    @Test void duplicateArgumentKeysCannotBecomeAValidActionAtTheProviderBoundary() {
+        var sink = new java.util.ArrayList<StreamEvent>();
+        new OpenAIStreamParser().parse("""
+            {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":
+              {"name":"write_file","arguments":"{\\"path\\":\\"one\\",\\"path\\":\\"two\\"}"}}]},
+              "finish_reason":"tool_calls"}]}
+            """, sink::add);
+        assertThat(sink).anyMatch(e -> e instanceof StreamEvent.StreamError)
+            .noneMatch(e -> e instanceof StreamEvent.ToolCallEnd);
     }
 }

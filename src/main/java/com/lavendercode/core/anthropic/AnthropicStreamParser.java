@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 /** State belongs to one HTTP response, even when a provider is shared by concurrent agents. */
 final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser {
     private static final ObjectMapper mapper = new ObjectMapper()
+        .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private StreamEvent.OutputStop outputStop;
     private boolean completedTool;
@@ -32,14 +33,16 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
     }
 
     private final Map<Integer, ToolAccum> toolAccumulators = new HashMap<>();
-    private int pendingInputTokens = 0;
+    // A truncated response can still carry a trustworthy output count.
+    private int pendingInputTokens;
+    private boolean cacheReported;
     private int pendingCacheCreation = 0;
     private int pendingCacheRead = 0;
 
     private StreamEvent parseSseEvent(String sseData, Consumer<StreamEvent> emit) {
         try {
             JsonNode node = mapper.readTree(sseData);
-            String type = node.get("type").asText();
+            String type = node.path("type").asText();
 
             return switch (type) {
                 case "error" -> {
@@ -57,9 +60,11 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
                     if (msg != null) {
                         JsonNode usage = msg.get("usage");
                         if (usage != null) {
-                            pendingInputTokens = usage.path("input_tokens").asInt(0);
-                            pendingCacheCreation = usage.path("cache_creation_input_tokens").asInt(0);
-                            pendingCacheRead = usage.path("cache_read_input_tokens").asInt(0);
+                            pendingInputTokens = count(usage.path("input_tokens"), 0);
+                            pendingCacheCreation = count(usage.path("cache_creation_input_tokens"), 0);
+                            pendingCacheRead = count(usage.path("cache_read_input_tokens"), 0);
+                            cacheReported = usage.hasNonNull("input_tokens") &&
+                                (usage.hasNonNull("cache_creation_input_tokens") || usage.hasNonNull("cache_read_input_tokens"));
                         }
                     }
                     yield null;
@@ -77,20 +82,27 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
                     }
                     JsonNode usage = node.get("usage");
                     if (usage != null && usage.has("output_tokens")) {
-                        int outputTokens = usage.get("output_tokens").asInt();
-                        yield new StreamEvent.Usage(pendingInputTokens + pendingCacheCreation + pendingCacheRead, outputTokens,
-                            pendingCacheCreation, pendingCacheRead);
+                        int outputTokens = count(usage.get("output_tokens"), -1);
+                        long input = (long) pendingInputTokens + pendingCacheCreation + pendingCacheRead;
+                        if (pendingInputTokens < 0 || pendingCacheCreation < 0 || pendingCacheRead < 0
+                                || input > Integer.MAX_VALUE || outputTokens < 0) yield null;
+                        yield new StreamEvent.Usage((int) input, outputTokens,
+                            pendingCacheCreation, pendingCacheRead, cacheReported);
                     }
                     yield null;
                 }
                 case "content_block_start" -> {
                     JsonNode contentBlock = node.get("content_block");
-                    if (contentBlock != null && "tool_use".equals(contentBlock.get("type").asText())) {
-                        String toolId = contentBlock.get("id").asText();
-                        String toolName = contentBlock.get("name").asText();
-                        JsonNode indexNode = node.get("index");
-                        int index = indexNode != null ? indexNode.asInt() : 0;
+                    if (contentBlock != null && "tool_use".equals(contentBlock.path("type").asText())) {
+                        String toolId = contentBlock.path("id").textValue();
+                        String toolName = contentBlock.path("name").textValue();
+                        int index = count(node.path("index"), 0);
                         var initial = contentBlock.path("input");
+                        if (index < 0 || toolId == null || toolId.isBlank() || toolName == null || toolName.isBlank()
+                            || (!initial.isMissingNode() && !initial.isObject())) {
+                            invalidTool = true;
+                            yield null;
+                        }
                         if (toolAccumulators.put(index, new ToolAccum(toolId, toolName,
                                 initial.isMissingNode() ? "{}" : initial.toString())) != null) invalidTool = true;
                         yield new StreamEvent.ToolCallStart(toolId, toolName);
@@ -98,18 +110,17 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
                     yield null;
                 }
                 case "content_block_delta" -> {
-                    JsonNode delta = node.get("delta");
-                    String deltaType = delta.get("type").asText();
+                    JsonNode delta = node.path("delta");
+                    String deltaType = delta.path("type").asText();
                     if ("text_delta".equals(deltaType)) {
-                        yield new StreamEvent.ContentDelta(delta.get("text").asText());
+                        yield new StreamEvent.ContentDelta(delta.path("text").asText(""));
                     } else if ("thinking_delta".equals(deltaType)) {
-                        yield new StreamEvent.ThinkingDelta(delta.get("thinking").asText());
+                        yield new StreamEvent.ThinkingDelta(delta.path("thinking").asText(""));
                     } else if ("input_json_delta".equals(deltaType)) {
-                        JsonNode idxNode = node.get("index");
-                        int index = idxNode != null ? idxNode.asInt() : 0;
-                        String partialJson = delta.get("partial_json").asText();
+                        int index = count(node.path("index"), 0);
+                        String partialJson = delta.path("partial_json").textValue();
                         ToolAccum tac = toolAccumulators.get(index);
-                        if (tac != null) {
+                        if (tac != null && partialJson != null) {
                             tac.jsonBuilder.append(partialJson);
                             yield new StreamEvent.ToolCallDelta(tac.toolId, partialJson);
                         }
@@ -119,15 +130,15 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
                     yield null;
                 }
                 case "content_block_stop" -> {
-                    JsonNode idxNode = node.get("index");
-                    int index = idxNode != null ? idxNode.asInt() : 0;
+                    int index = count(node.path("index"), 0);
                     ToolAccum acc = toolAccumulators.remove(index);
                     if (acc != null) {
                         try {
                             boolean noDeltas = acc.jsonBuilder.isEmpty();
                             String json = noDeltas ? acc.initial : acc.jsonBuilder.toString();
                             Map<String, Object> params = mapper.readValue(json, new TypeReference<>() {});
-                            if (params == null) {
+                            if (params == null || (!noDeltas && !"{}".equals(acc.initial)
+                                    && !params.equals(mapper.readValue(acc.initial, new TypeReference<Map<String, Object>>() {})))) {
                                 invalidTool = true;
                                 yield null;
                             }
@@ -162,5 +173,10 @@ final class AnthropicStreamParser implements SseStreamEventIterator.FrameParser 
             this.toolName = toolName;
             this.initial = initial;
         }
+    }
+
+    private static int count(JsonNode node, int missingValue) {
+        if (node.isMissingNode() || node.isNull()) return missingValue;
+        return node.isIntegralNumber() && node.canConvertToInt() ? node.intValue() : -1;
     }
 }

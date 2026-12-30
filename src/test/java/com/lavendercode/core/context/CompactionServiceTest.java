@@ -56,6 +56,35 @@ class CompactionServiceTest {
         return new CompactionService(sm, provider, config, layer1, estimator, tracker, breaker, 128_000);
     }
 
+    @Test void skipsAnOversizedActivePromptBeforeOpeningSummaryAndKeepsOriginal() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("x".repeat(500_000));
+        var before = List.copyOf(sm.getHistory());
+        var provider = mock(LlmProvider.class);
+        var result = buildService(sm, provider).compact(CompactTrigger.MANUAL, List.of());
+        assertThat(result.success()).isFalse();
+        assertThat(result.summaryUsage().requests()).isZero();
+        assertThat(sm.getHistory()).isEqualTo(before);
+        verifyNoInteractions(provider);
+    }
+
+    @Test void largeOldTurnDoesNotCrowdOutTheActiveRequestOrReturnInTheTail() {
+        var sm = new InMemorySessionManager();
+        sm.addUserMessage("x".repeat(500_000));
+        sm.addUserMessage("preserve public API");
+        var provider = mock(LlmProvider.class);
+        when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> {
+            List<Message> input = invocation.getArgument(0);
+            assertThat(new TokenEstimator().estimateMessages(input)).isLessThan(105_000);
+            assertThat(input.getLast().content()).isEqualTo("preserve public API");
+            return summaryIterator("<summary>latest request</summary>");
+        });
+        var result = buildService(sm, provider).compact(CompactTrigger.MANUAL, List.of());
+        assertThat(result.success()).isTrue();
+        assertThat(result.tokensAfter()).isLessThan(105_000);
+        assertThat(sm.getHistory().getLast().content()).isEqualTo("preserve public API");
+    }
+
     @Test
     void failedOpeningOfSummaryStreamCountsAsOneAttemptWithoutUsage() {
         SessionManager sm = new InMemorySessionManager();

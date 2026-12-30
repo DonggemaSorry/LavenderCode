@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 /** Each HTTP response owns its indices. A single frame can carry several deltas, a finish and usage. */
 final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
     private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private record Call(String id, String name, StringBuilder arguments) {}
     private final Map<Integer, Call> calls = new TreeMap<>();
@@ -59,10 +60,14 @@ final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
                 else if (expectsTools) finishCalls(emit);
             }
             JsonNode usage = node.path("usage");
-            if (usage.has("prompt_tokens")) {
-                emit.accept(new StreamEvent.Usage(usage.path("prompt_tokens").asInt(),
-                    usage.path("completion_tokens").asInt(), 0,
-                    usage.path("prompt_tokens_details").path("cached_tokens").asInt()));
+            JsonNode input = usage.path("prompt_tokens");
+            JsonNode output = usage.path("completion_tokens");
+            if (validCount(input) && validCount(output)) {
+                JsonNode hits = usage.path("prompt_tokens_details").path("cached_tokens");
+                if (hits.isMissingNode() || hits.isNull()) hits = usage.path("prompt_cache_hit_tokens");
+                emit.accept(validCount(hits)
+                    ? new StreamEvent.Usage(input.intValue(), output.intValue(), 0, hits.intValue())
+                    : new StreamEvent.Usage(input.intValue(), output.intValue()));
             }
         } catch (JsonProcessingException | IllegalArgumentException e) {
             emit.accept(new StreamEvent.StreamError("Failed to parse OpenAI stream: " + e.getMessage(), 0));
@@ -118,5 +123,9 @@ final class OpenAIStreamParser implements SseStreamEventIterator.FrameParser {
     public void endOfInput(Consumer<StreamEvent> emit) {
         if (outputStop != null) emit.accept(outputStop.error());
         else if (!calls.isEmpty()) emit.accept(new StreamEvent.StreamError("Incomplete OpenAI tool call stream", 0));
+    }
+
+    private static boolean validCount(JsonNode count) {
+        return count.isIntegralNumber() && count.canConvertToInt() && count.intValue() >= 0;
     }
 }

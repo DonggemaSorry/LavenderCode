@@ -34,10 +34,7 @@ final class StreamRoundCollector {
                     case StreamEvent.ToolCallStart tcs -> accumulator.start(tcs.toolCallId(), tcs.toolName());
                     case StreamEvent.ToolCallDelta tcd -> accumulator.append(tcd.toolCallId(), tcd.jsonFragment());
                     case StreamEvent.ToolCallEnd tce -> {
-                        ToolCall call = accumulator.complete(tce.toolCallId());
-                        if (call == null) {
-                            call = new ToolCall(tce.toolCallId(), tce.toolName(), tce.parameters());
-                        }
+                        ToolCall call = accumulator.finishCall(tce.toolCallId(), tce.toolName(), tce.parameters());
                         completedCalls.add(call);
                     }
                     case StreamEvent.StreamError err -> {
@@ -48,7 +45,11 @@ final class StreamRoundCollector {
                         return finish();
                     }
                     case StreamEvent.StreamComplete sc -> {
-                        if (!accumulator.isEmpty()) error = "子 Agent 工具参数流不完整";
+                        if (accumulator.incomplete() || (completedCalls.isEmpty() && fullText.toString().isBlank())) {
+                            completedCalls.clear();
+                            outputStop = StreamEvent.OutputStop.INCOMPLETE;
+                            error = outputStop.message();
+                        }
                         return finish();
                     }
                     case StreamEvent.Usage u -> { /* UsageLedger records the last report on close. */ }

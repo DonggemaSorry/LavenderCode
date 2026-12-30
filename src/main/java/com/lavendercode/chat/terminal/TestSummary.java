@@ -20,6 +20,10 @@ record TestSummary(Outcome outcome, int executed) {
     private static final Pattern SKIPPED = Pattern.compile("skipped=(\\d+)");
     private static final Pattern DOTNET = Pattern.compile("(?i)\\bPassed:\\s*(\\d+)");
     private static final Pattern CTEST = Pattern.compile("100% tests passed, 0 tests failed out of (\\d+)");
+    private static final Pattern UNITTEST_OK = Pattern.compile("(?m)^OK(?: \\([^\\r\\n]*\\))?\\h*$");
+    private static final Pattern CONFLICT = Pattern.compile(
+        "(?im)^(?:--- FAIL:|FAIL(?:\\h|$)|FAILED(?:!|\\h*\\(|$)|(?:\\[INFO\\]\\h*)?BUILD FAILURE\\b)"
+        + "|\\bFailed:\\h*[1-9]\\d*\\b|\\b[1-9]\\d* tests? failed\\b");
     private static final Pattern GO = Pattern.compile("(?m)^--- PASS: ");
     private static final Pattern FAILURES = Pattern.compile("(?i)\\b[1-9]\\d* (?:failed|errors?)\\b");
     private static final Pattern NO_TESTS = Pattern.compile(
@@ -38,6 +42,8 @@ record TestSummary(Outcome outcome, int executed) {
 
     static TestSummary parse(String command, String output) {
         if (output == null || output.isBlank()) return UNKNOWN;
+        // Some wrappers return exit 0 even after reporting failures. A passing sub-suite cannot override them.
+        if (CONFLICT.matcher(output).find()) return FAILED;
         try {
             return switch (executable(command)) {
                 case "mvn", "mvnw" -> maven(output);
@@ -53,7 +59,7 @@ record TestSummary(Outcome outcome, int executed) {
                     yield count == 0 && !NO_TESTS.matcher(output).find() ? UNKNOWN : passed(count);
                 }
                 case "dotnet" -> count(DOTNET, output);
-                case "ctest" -> count(CTEST, output);
+                case "ctest" -> output.contains("The following tests did not run") ? UNKNOWN : count(CTEST, output);
                 default -> UNKNOWN;
             };
         } catch (NumberFormatException | ArithmeticException invalidCount) {
@@ -97,7 +103,7 @@ record TestSummary(Outcome outcome, int executed) {
         if (!ran.find()) return UNKNOWN;
         int total = Integer.parseInt(ran.group(1));
         if (total == 0) return EMPTY;
-        if (!text.contains("OK")) return UNKNOWN;
+        if (!UNITTEST_OK.matcher(text).find(ran.end())) return UNKNOWN;
         var skipped = SKIPPED.matcher(text);
         return passed(total - (skipped.find() ? Integer.parseInt(skipped.group(1)) : 0));
     }

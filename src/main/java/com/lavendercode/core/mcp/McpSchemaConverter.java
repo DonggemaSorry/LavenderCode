@@ -36,6 +36,7 @@ public final class McpSchemaConverter {
     private static ToolParameterSchema toParameterSchema(
             String type, Map<String, Object> properties, List<String> required) {
         Map<String, ToolParameterSchema.PropertyDef> props = new LinkedHashMap<>();
+        if (properties == null) properties = Map.of();
         for (var entry : properties.entrySet()) {
             props.put(entry.getKey(), toPropertyDef(entry.getValue()));
         }

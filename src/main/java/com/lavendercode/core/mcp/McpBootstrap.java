@@ -1,15 +1,16 @@
 package com.lavendercode.core.mcp;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 public final class McpBootstrap {
+    private static final int MAX_CONNECTIONS = 8;
+
     private McpBootstrap() {}
 
     public static void discoverAndRegister(Path projectRoot, McpSessionManager manager) {
@@ -17,43 +18,42 @@ public final class McpBootstrap {
     }
 
     public static void discoverAndRegister(Path projectRoot, Path userConfigDir, McpSessionManager manager) {
-        List<McpServerConfig> servers = McpConfigLoader.load(projectRoot, userConfigDir);
-        if (servers.isEmpty()) {
-            return;
-        }
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<?>> futures = new ArrayList<>();
-            for (McpServerConfig cfg : servers) {
-                futures.add(executor.submit(() -> discoverOne(cfg, manager)));
-            }
-            for (int i = 0; i < futures.size(); i++) {
-                Future<?> future = futures.get(i);
-                McpServerConfig cfg = servers.get(i);
-                try {
-                    future.get(McpConstants.CONNECT_AND_LIST_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
-                    future.cancel(true);
-                    System.err.println("WARN: MCP server '" + cfg.name() + "' startup timed out after 30s");
-                } catch (ExecutionException e) {
-                    System.err.println(
-                        "WARN: MCP server '" + cfg.name() + "' failed: "
-                            + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    future.cancel(true);
-                    System.err.println("WARN: MCP server '" + cfg.name() + "' discovery interrupted");
-                }
-            }
-        }
+        discover(McpConfigLoader.load(projectRoot, userConfigDir), manager, McpConstants.CONNECT_AND_LIST_TIMEOUT);
     }
 
-    private static void discoverOne(McpServerConfig config, McpSessionManager manager) {
+    static void discover(List<McpServerConfig> servers, McpSessionManager manager, Duration budget) {
+        if (servers.isEmpty() || Thread.currentThread().isInterrupted() || !budget.isPositive()) return;
+        long deadline = System.nanoTime() + budget.toNanos();
+        var executor = Executors.newFixedThreadPool(Math.min(MAX_CONNECTIONS, servers.size()),
+            Thread.ofVirtual().name("mcp-discovery-", 0).factory());
         try {
-            manager.connectAndRegisterTools(config);
-            System.err.println(
-                "INFO: MCP server '" + config.name() + "' connected");
-        } catch (Exception e) {
-            System.err.println("WARN: MCP server '" + config.name() + "' failed: " + e.getMessage());
+            var requests = servers.stream().<Callable<Void>>map(config -> () -> {
+                manager.connectAndRegisterTools(config, deadline);
+                return null;
+            }).toList();
+            var futures = executor.invokeAll(requests, deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            for (int i = 0; i < futures.size(); i++) {
+                var future = futures.get(i);
+                String name = servers.get(i).name();
+                if (future.isCancelled()) {
+                    System.err.println("WARN: MCP server '" + name + "' exceeded the shared startup timeout");
+                    continue;
+                }
+                try {
+                    future.get();
+                    System.err.println("INFO: MCP server '" + name + "' connected");
+                } catch (ExecutionException error) {
+                    // SDK messages can contain response bodies or URLs with credentials.
+                    System.err.println("WARN: MCP server '" + name + "' failed ("
+                        + error.getCause().getClass().getSimpleName() + ")");
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("WARN: MCP discovery interrupted");
+        } finally {
+            // ExecutorService.close would wait indefinitely for a non-cooperative transport.
+            executor.shutdownNow();
         }
     }
 }

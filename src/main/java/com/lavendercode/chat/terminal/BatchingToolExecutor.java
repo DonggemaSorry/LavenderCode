@@ -11,6 +11,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class BatchingToolExecutor {
+    private static final int MAX_PARALLEL_READS = 8;
     private final long defaultTimeoutSec;
     private final long commandTimeoutSec;
     private final PermissionEvaluator pipeline;
@@ -94,7 +95,8 @@ public class BatchingToolExecutor {
                                                 java.util.function.Consumer<AgentEvent> sink,
                                                 AtomicBoolean cancelFlag) {
         var caller = Caller.capture();
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (var executor = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL_READS, batch.size()),
+                Thread.ofVirtual().name("tool-read-", 0).factory())) {
             List<Future<ToolResult>> futures = batch.stream()
                 .map(tc -> executor.submit(() -> caller.run(() -> executeOne(tc, cancelFlag, null))))
                 .toList();

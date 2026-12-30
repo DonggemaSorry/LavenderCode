@@ -15,6 +15,20 @@ class ConfigLoaderTest {
     @TempDir
     Path tempDir;
 
+    @Test void subagentLimitsArePositiveAndSurviveModelAndModeChanges() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper(new com.fasterxml.jackson.dataformat.yaml.YAMLFactory());
+        var custom = mapper.readValue("max_concurrent_subagent_requests: 2\ntask_history_limit: 5\n", Options.class);
+        var child = custom.withSystemPrompt("review").withCoordinatorMode(true);
+        assertThat(child.maxConcurrentSubagentRequests()).isEqualTo(2);
+        assertThat(child.taskHistoryLimit()).isEqualTo(5);
+        var defaults = mapper.readValue("{}", Options.class);
+        assertThat(defaults.maxConcurrentSubagentRequests()).isEqualTo(4);
+        assertThat(defaults.taskHistoryLimit()).isEqualTo(128);
+        for (String key : List.of("max_concurrent_subagent_requests", "task_history_limit")) {
+            assertThatThrownBy(() -> mapper.readValue(key + ": 0", Options.class)).hasMessageContaining(key);
+        }
+    }
+
     @Test
     void shouldLoadSingleProviderConfig() throws Exception {
         Path configFile = tempDir.resolve("config.yaml");

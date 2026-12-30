@@ -7,6 +7,15 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class TokenEstimatorTest {
+    @Test void chineseAndLongCountsDoNotUnderflowTheEstimate() {
+        var estimator = new TokenEstimator();
+        assertThat(estimator.estimateMessages(List.of(new Message(Role.USER, "用户".repeat(1750)))))
+            .isGreaterThanOrEqualTo(3000);
+        estimator.replaceAnchor(Integer.MAX_VALUE, 1, 1, 1);
+        assertThat(estimator.estimateMessages(List.of(new Message(Role.USER, "more"))))
+            .isEqualTo(Integer.MAX_VALUE);
+    }
+
     @Test void resettingAndSyncingNonemptyHistoryDoesNotEraseIt() {
         var estimator = new TokenEstimator();
         var history = List.of(new Message(Role.USER, "x".repeat(360)));

@@ -106,13 +106,13 @@ class NetworkOrchestratorTest {
         var previousTool = ToolRegistry.get(readTool.name());
         ToolRegistry.register(readTool);
 
-        List<StreamEvent> toolRound = List.of(
-            new StreamEvent.ToolCallStart("read-example", readTool.name()),
-            new StreamEvent.ToolCallDelta("read-example", "{\"path\":\"example.txt\"}"),
-            new StreamEvent.ToolCallEnd("read-example", readTool.name(), Map.of("path", "example.txt")),
-            new StreamEvent.StreamComplete());
+        // A different requested range each round still reaches the global ceiling.
+        var offsets = new java.util.concurrent.atomic.AtomicInteger();
         when(provider.streamChat(anyList(), any(), anyList(), any()))
-            .thenAnswer(invocation -> streamIterator(toolRound));
+            .thenAnswer(invocation -> streamIterator(List.of(
+                new StreamEvent.ToolCallEnd("read-example", readTool.name(),
+                    Map.of("path", "example.txt", "offset", offsets.incrementAndGet())),
+                new StreamEvent.StreamComplete())));
 
         Thread thread = Thread.startVirtualThread(orchestrator::run);
         try {
@@ -129,6 +129,85 @@ class NetworkOrchestratorTest {
             } else {
                 ToolRegistry.register(previousTool);
             }
+        }
+    }
+
+    @Test
+    void unchangedReadLoopStopsAtFourInsteadOfTheGlobalCeiling() throws Exception {
+        Files.writeString(projectRoot.resolve("example.txt"), "example");
+        var previous = ToolRegistry.get("read_file");
+        ToolRegistry.register(new ReadFileTool());
+        when(provider.streamChat(anyList(), any(), anyList(), any())).thenAnswer(i -> streamIterator(List.of(
+                new StreamEvent.ToolCallEnd("read", "read_file", Map.of("path", "example.txt")),
+                new StreamEvent.StreamComplete())));
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.SendMessage("read"));
+            assertThat(pollUntil(RenderEvent.AddSystemMessage.class)).isInstanceOfSatisfying(
+                    RenderEvent.AddSystemMessage.class, msg -> assertThat(msg.text()).contains("反复相同"));
+            verify(provider, times(4)).streamChat(anyList(), any(), anyList(), any());
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
+            if (previous == null) ToolRegistry.unregister("read_file");
+            else ToolRegistry.register(previous);
+        }
+    }
+
+    @Test void firstVisibleChunkReachesTheQueueWithoutWaitingForTimerOrEndOfStream() throws Exception {
+        var release = new CountDownLatch(1);
+        var blocked = new CountDownLatch(1);
+        scheduler.execute(() -> {
+            blocked.countDown();
+            try { release.await(8, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        });
+        assertThat(blocked.await(3, TimeUnit.SECONDS)).isTrue();
+        when(provider.streamChat(any(), any(), any(), any())).thenReturn(new StreamEventIterator() {
+            int n;
+            public boolean hasNext() { return n < 5; }
+            public StreamEvent next() {
+                if (++n == 5) {
+                    try { release.await(8, TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                    return new StreamEvent.StreamComplete();
+                }
+                return new StreamEvent.ContentDelta(List.of(" ", "first", " and ", "last").get(n - 1));
+            }
+            public void close() {}
+        });
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.SendMessage("show"));
+            assertThat(pollUntil(RenderEvent.AppendToMessage.class)).isEqualTo(new RenderEvent.AppendToMessage(" first"));
+            release.countDown();
+            assertThat(pollUntil(RenderEvent.AppendToMessage.class)).isEqualTo(new RenderEvent.AppendToMessage(" and last"));
+            assertThat(pollUntil(RenderEvent.FinalizeMessage.class)).isNotNull();
+        } finally {
+            release.countDown();
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(3000);
+        }
+    }
+
+    @Test
+    void modelClaimWithNoToolEvidenceIsLabelledAsAnAnswer() throws Exception {
+        when(provider.streamChat(any(), any(), any(), any()))
+                .thenReturn(completingIterator("已经修复，全部测试通过"));
+        Thread thread = Thread.startVirtualThread(orchestrator::run);
+        try {
+            inputQueue.put(new InputEvent.SendMessage("check"));
+            var statuses = new java.util.ArrayList<String>();
+            RenderEvent event;
+            while ((event = renderQueue.poll(4, TimeUnit.SECONDS)) != null && !(event instanceof RenderEvent.FinalizeMessage)) {
+                if (event instanceof RenderEvent.StatusUpdate update && update.statusText() != null)
+                    statuses.add(update.statusText());
+            }
+            assertThat(event).isInstanceOf(RenderEvent.FinalizeMessage.class);
+            assertThat(statuses.getLast()).contains("回答结束").doesNotContain("验收通过", "已完成");
+        } finally {
+            inputQueue.offer(new InputEvent.Shutdown());
+            thread.join(2_000);
         }
     }
 
@@ -281,7 +360,7 @@ class NetworkOrchestratorTest {
 
     @Test
     void sendMessageInjectsFileInstructionsAndMemoryIntoSystemPrompt() throws Exception {
-        when(provider.streamChat(any(), any(), any(), any())).thenReturn(completingIterator());
+        when(provider.streamChat(any(), any(), any(), any())).thenReturn(completingIterator("ok"));
         NetworkOrchestrator withInstructions = new NetworkOrchestrator(
             deltaBuffer, renderQueue, inputQueue,
             sessionManager, provider, "test-provider", "gpt-4", config,
@@ -312,7 +391,7 @@ class NetworkOrchestratorTest {
         var failure = mock(StreamEventIterator.class);
         when(failure.hasNext()).thenReturn(true, true, false);
         when(failure.next()).thenReturn(new StreamEvent.Usage(9, 1), new StreamEvent.StreamError("bad", 400));
-        var first = completingIterator();
+        var first = completingIterator("ok");
         when(provider.streamChat(any(), any(), any(), any())).thenReturn(first, failure);
         var recorded = new CountDownLatch(1);
         var memory = new MemoryService(projectRoot, projectRoot) {
@@ -338,7 +417,7 @@ class NetworkOrchestratorTest {
 
     @Test
     void completeEventTriggersMemoryUpdateWithLastUserMessage() throws Exception {
-        when(provider.streamChat(any(), any(), any(), any())).thenReturn(completingIterator());
+        when(provider.streamChat(any(), any(), any(), any())).thenReturn(completingIterator("ok"));
         RecordingMemoryService memoryService = new RecordingMemoryService(projectRoot);
         NetworkOrchestrator withMemory = new NetworkOrchestrator(
             deltaBuffer, renderQueue, inputQueue,

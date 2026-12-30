@@ -95,7 +95,8 @@ public record SubAgentServices(
         var ledger = taskManager == null ? null : taskManager.usage();
         return new SubAgentLoopRunner(transport, request, createToolExecutor(def, ctx), def.maxTurns(),
             def.permissionMode() == PermissionMode.PLAN,
-            ledger == null ? UsageLedger.Meter.NONE : ledger.child(def.name(), model));
+            ledger == null ? UsageLedger.Meter.NONE : ledger.child(def.name(), model),
+            taskManager == null ? null : taskManager.requests());
     }
 
     // A role can select a configured alias, never a URL or credential from its Markdown.

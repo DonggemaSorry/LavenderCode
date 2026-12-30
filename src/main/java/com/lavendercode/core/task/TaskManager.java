@@ -1,6 +1,8 @@
 package com.lavendercode.core.task;
 
+import com.lavendercode.core.config.Options;
 import com.lavendercode.core.provider.Message;
+import java.util.ArrayDeque;
 import com.lavendercode.core.provider.UsageLedger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.time.Instant;
@@ -16,9 +18,18 @@ import java.util.function.Consumer;
 public final class TaskManager {
 
     private final UsageLedger usage;
+    private final SubAgentRequestGate requests;
+    private final int historyLimit;
+    private final ArrayDeque<Long> finished = new ArrayDeque<>();
 
     public TaskManager() { this(new UsageLedger()); }
-    public TaskManager(UsageLedger usage) { this.usage = usage; }
+    public TaskManager(UsageLedger usage) { this(usage, new Options()); }
+    public TaskManager(UsageLedger usage, Options options) {
+        this.usage = usage;
+        this.requests = new SubAgentRequestGate(options.maxConcurrentSubagentRequests());
+        this.historyLimit = options.taskHistoryLimit();
+    }
+    public SubAgentRequestGate requests() { return requests; }
     public UsageLedger usage() { return usage; }
 
     private final ConcurrentHashMap<String, BackgroundTask> tasks = new ConcurrentHashMap<>();
@@ -74,11 +85,11 @@ public final class TaskManager {
         tasks.put(id, initial);
         latestByName.merge(new TaskName(initial.sessionId(), initial.name()), sequence, Long::max);
 
-        Thread.startVirtualThread(() -> runWork(initial, work, conversationOut));
+        Thread.startVirtualThread(() -> runWork(sequence, initial, work, conversationOut));
         return id;
     }
 
-    private void runWork(BackgroundTask start, Callable<String> work,
+    private void runWork(long sequence, BackgroundTask start, Callable<String> work,
                          AtomicReference<List<Message>> conversationOut) {
         String result = null;
         Throwable problem = null;
@@ -97,7 +108,17 @@ public final class TaskManager {
         var done = new BackgroundTask(start.id(), start.name(), status, start.startTime(), Instant.now(),
             status == TaskStatus.COMPLETED ? result : null, error, start.cancelFlag(),
             history == null ? start.conversation() : history, start.origin(), start.sessionId());
-        tasks.put(done.id(), done);
+        // Publish, trim and wake waiters under one lock. Never evict running work or its cancellation flag.
+        synchronized (termination) {
+            tasks.put(done.id(), done);
+            finished.addLast(sequence);
+            while (finished.size() > historyLimit) {
+                long evicted = finished.removeFirst();
+                var previous = tasks.remove("task-" + evicted);
+                latestByName.remove(new TaskName(previous.sessionId(), previous.name()), evicted);
+            }
+            termination.notifyAll();
+        }
         notifyDone(done);
         if (problem instanceof Error fatal) throw fatal;
     }
@@ -140,7 +161,8 @@ public final class TaskManager {
     public boolean awaitTermination(String id, long timeoutMillis) {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         synchronized (termination) {
-            while (get(id) != null && !get(id).isTerminated()) {
+            BackgroundTask observed;
+            while ((observed = get(id)) != null && !observed.isTerminated()) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) return false;
                 try {
@@ -168,9 +190,6 @@ public final class TaskManager {
     }
 
     private void notifyDone(BackgroundTask task) {
-        synchronized (termination) {
-            termination.notifyAll();
-        }
         for (Consumer<BackgroundTask> listener : doneListeners) {
             try {
                 listener.accept(task);

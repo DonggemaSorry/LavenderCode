@@ -167,7 +167,7 @@ class ReActLoopTest {
             readFileRound("c1", "missing.txt"), readFileRound("c2", "missing.txt"),
             readFileRound("c3", "other.txt"), readFileRound("c4", "other.txt"),
             readFileRound("c5", "exists.txt"), readFileRound("c6", "other.txt"),
-            readFileRound("c7", "other.txt"), mockIter(new StreamEvent.StreamComplete())).iterator();
+            readFileRound("c7", "other.txt"), mockIter(new StreamEvent.ContentDelta("finished"), new StreamEvent.StreamComplete())).iterator();
         when(provider.streamChat(anyList(), any(), anyList())).thenAnswer(invocation -> rounds.next());
         var loop = configuredLoop(10);
         List<AgentEvent> events = new ArrayList<>();

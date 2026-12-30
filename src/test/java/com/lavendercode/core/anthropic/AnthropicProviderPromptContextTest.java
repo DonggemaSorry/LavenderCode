@@ -189,4 +189,25 @@ class AnthropicProviderPromptContextTest {
         // Marker test — run existing AnthropicProviderTest separately
         assertThat(true).isTrue();
     }
+
+    @Test void duplicateInitialKeysAndConflictingDeltasNeverFinishAsValidTools() {
+        for (String initial : List.of("{\"path\":\"a\",\"path\":\"b\"}", "{\"path\":\"a\"}")) {
+            var parser = new AnthropicStreamParser();
+            var sink = new java.util.ArrayList<StreamEvent>();
+            parser.parse("""
+                {"type":"content_block_start","index":0,"content_block":{"type":"tool_use",
+                 "id":"e","name":"write_file","input":%s}}
+                """.formatted(initial), sink::add);
+            if (!initial.contains("b")) {
+                parser.parse("""
+                    {"type":"content_block_delta","index":0,
+                     "delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"c\\"}"}}
+                    """, sink::add);
+            }
+            parser.parse("{\"type\":\"content_block_stop\",\"index\":0}", sink::add);
+            parser.parse("{\"type\":\"message_stop\"}", sink::add);
+            assertThat(sink).anyMatch(e -> e instanceof StreamEvent.StreamError)
+                .noneMatch(e -> e instanceof StreamEvent.ToolCallEnd);
+        }
+    }
 }

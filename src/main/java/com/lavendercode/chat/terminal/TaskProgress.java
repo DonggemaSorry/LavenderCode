@@ -188,8 +188,7 @@ final class TaskProgress {
         if (category != null && NO_SIDE_EFFECT_FAILURES.contains(category)) {
             return false;
         }
-        return !("COMMAND_FAILED".equals(category) && "execute_command".equals(call.name())
-            && call.parameters().get("command") instanceof String command && TaskEvidence.isVerification(command));
+        return !result.isVerificationFailure(call);
     }
 
     TaskEvidence.Acceptance acceptance(String requiredCommand) {

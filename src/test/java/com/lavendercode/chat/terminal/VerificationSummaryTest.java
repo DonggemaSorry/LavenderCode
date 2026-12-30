@@ -61,4 +61,17 @@ class VerificationSummaryTest {
     void goCanBeConfiguredToProduceEvidenceWithoutCache() {
         assertThat(new VerificationConfig("go test -v -count=1 ./...", null).maxChecks()).isEqualTo(2);
     }
+
+    @Test void conflictingRunnerSummariesCannotProduceAVerifiedTask() {
+        for (var item : Map.of(
+                "go test -v ./...", "--- PASS: TestOne (0.01s)\n--- FAIL: TestTwo (0.02s)\nFAIL",
+                "python -m unittest", "fixture OK\nRan 2 tests in 0.01s\nFAILED (failures=1)",
+                "dotnet test", "Failed! - Failed: 1, Passed: 4, Skipped: 0, Total: 5",
+                "ctest", "100% tests passed, 0 tests failed out of 6\nThe following tests did not run:\n1 - only (Skipped)",
+                "mvn test", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE"
+            ).entrySet()) {
+            assertThat(TestSummary.parse(item.getKey(), item.getValue()).outcome())
+                    .as(item.getKey()).isNotEqualTo(TaskEvidence.Outcome.PASSED);
+        }
+    }
 }
